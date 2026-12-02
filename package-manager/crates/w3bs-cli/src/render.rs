@@ -157,6 +157,9 @@ pub fn human(r: &OperationResult) {
                 _ => {}
             }
             println!("Remote actions: {}", if d["allow_actions"] == true { "allowed (refresh, update, restart-desktop)" } else { "not allowed" });
+            if d["allow_exec"] == true {
+                println!("Run commands: allowed on this machine once you grant it on {}/fleet (w3bs fleet allow-exec off to stop)", s(&d["origin"]));
+            }
             if let Some(sc) = d["screen"].as_object() {
                 let mode = if sc["mode"] == "control" { "view and control" } else { "view only" };
                 println!("Screen: shared ({mode}) from {}; watch it at {}/fleet/{}/screen", s(&sc["vnc"]), s(&d["origin"]), s(&d["machine_id"]));
@@ -260,6 +263,7 @@ pub fn human(r: &OperationResult) {
             let d = &r.data;
             println!("{} ({}) on {}", s(&d["name"]), s(&d["machine_id"]), s(&d["origin"]));
             println!("Remote actions: {}", if d["allow_actions"] == true { "allowed" } else { "not allowed" });
+            println!("Run commands: {}", if d["allow_exec"] == true { "allowed on this machine (w3bs fleet allow-exec off)" } else { "not allowed (w3bs fleet allow-exec on)" });
             let sc = &d["info"]["screen"];
             println!(
                 "Screen: {}",
@@ -514,6 +518,66 @@ pub fn human(r: &OperationResult) {
                     if unstated.is_empty() { String::new() } else { format!(", unstated: {}", unstated.join(", ")) }
                 );
             }
+            return;
+        }
+        "fleet.allow_exec" => {
+            let d = &r.data;
+            if d["allow_exec"] == true {
+                let who = if d["root"] == true { "root".to_owned() } else { s(&d["user"]) };
+                println!("Run commands: allowed on {} as {who}. Grant the machine's Run commands permission on {} to use it.", s(&d["name"]), s(&d["url"]));
+                if d["root"] == true {
+                    eprintln!("warning: this agent runs as root, so commands from w3bs.org/fleet run as root");
+                }
+            } else {
+                println!("Run commands: not allowed on {}. To allow: w3bs fleet allow-exec on", s(&d["name"]));
+            }
+            return;
+        }
+        "fleet.exec" | "fleet.runs" if !r.data["run"].is_null() => {
+            let run = &r.data["run"];
+            println!("Run {} · {} · {}", s(&run["id"]), s(&run["command"]), s(&run["created_at"]));
+            for x in run["results"].as_array().into_iter().flatten() {
+                let name = x["machine_name"].as_str().filter(|n| !n.is_empty()).map(str::to_owned).unwrap_or_else(|| s(&x["machine_id"]));
+                let exit = x["exit_code"].as_i64().map(|c| format!(" (exit {c})")).unwrap_or_default();
+                println!("== {name}: {}{exit}", s(&x["status"]));
+                if let Some(why) = x["reason"].as_str().filter(|w| !w.is_empty()) {
+                    println!("   {why}");
+                }
+                if let Some(out) = x["stdout"].as_str().filter(|o| !o.is_empty()) {
+                    print!("{out}");
+                    if !out.ends_with('\n') {
+                        println!();
+                    }
+                }
+                if let Some(err) = x["stderr"].as_str().filter(|o| !o.is_empty()) {
+                    eprint!("{err}");
+                    if !err.ends_with('\n') {
+                        eprintln!();
+                    }
+                }
+            }
+            if r.data["waited"] == false && run["queued"].as_u64().unwrap_or(0) > 0 {
+                println!("Queued on {}; see the output with: w3bs fleet runs {}", s(&run["queued"]), s(&run["id"]));
+            } else if r.data["timed_out"] == true {
+                eprintln!("note: still waiting on some machines; see: w3bs fleet runs {}", s(&run["id"]));
+            }
+            return;
+        }
+        "fleet.runs" => {
+            let list = r.data["runs"].as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                println!("No runs yet. Try: w3bs fleet run \"uptime\" --on all");
+                return;
+            }
+            let rows = list
+                .iter()
+                .map(|x| {
+                    let counts = x["counts"].as_object().map(|m| m.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+                    let cmd: String = s(&x["command"]).replace('\n', " ").chars().take(50).collect();
+                    vec![s(&x["id"]), x["created_at"].as_str().map(crate::fleet::ago).unwrap_or_default(), s(&x["via"]), counts, cmd]
+                })
+                .collect();
+            table(&["ID", "WHEN", "VIA", "RESULTS", "COMMAND"], rows);
             return;
         }
         "fleet.run" => {

@@ -477,3 +477,227 @@ test('fleet: an OpenDevice inventory merges with joined machines and adds up the
     await t.close();
   }
 });
+
+// Run commands (terminal.exec): one shell command on many machines.
+const OPTED_IN = { ...INFO, exec: true };
+async function joinMachine(t, cookie, { name, info = OPTED_IN } = {}) {
+  const { token } = await (await t.http('/api/fleet/tokens', { cookie, body: { name } })).json();
+  return (await t.http('/api/fleet/join', { body: { token, info } })).json();
+}
+const grantExec = (t, cookie, id, enabled = true) =>
+  t.http(`/api/fleet/machines/${id}/permissions`, {
+    cookie,
+    method: 'PATCH',
+    body: { permission: 'terminal.exec', enabled },
+  });
+const report = async (t, machine, info = OPTED_IN) =>
+  (await t.http('/api/fleet/heartbeat', { bearer: machine.agent_key, body: { info } })).json();
+
+test('fleet runs: Run commands is denied by default and needs the agent’s local opt-in', async () => {
+  const t = await boot();
+  try {
+    const owner = await t.user('dora');
+    // Even a join with actions allowed does not grant Run commands.
+    const { token } = await (
+      await t.http('/api/fleet/tokens', { cookie: owner, body: { allowActions: true } })
+    ).json();
+    const machine = await (
+      await t.http('/api/fleet/join', { body: { token, info: OPTED_IN } })
+    ).json();
+    assert.equal(machine.permissions['terminal.exec'], false);
+    const id = machine.machine_id;
+    // The join command can carry the machine's own opt-in; it grants nothing by itself.
+    const withExec = await (
+      await t.http('/api/fleet/tokens', { cookie: owner, body: { allowExec: true } })
+    ).json();
+    assert.match(withExec.command, /w3bs fleet join fj_\S+ --allow-exec/);
+    const single = await t.http(`/api/fleet/machines/${id}/actions`, {
+      cookie: owner,
+      body: { action: 'exec', command: 'id' },
+    });
+    assert.equal(single.status, 409);
+    assert.equal((await single.json()).error.code, 'ACTIONS_OFF');
+    const bulk = await (
+      await t.http('/api/fleet/runs', {
+        cookie: owner,
+        body: { command: 'id', machineIds: 'all' },
+      })
+    ).json();
+    assert.equal(bulk.queued, 0);
+    assert.equal(bulk.results[0].status, 'skipped');
+    assert.match(bulk.results[0].reason, /Run commands.*off/);
+    // Nothing reaches the agent.
+    assert.deepEqual((await report(t, machine)).actions, []);
+    // A machine that never opted in locally cannot be granted Run commands.
+    const other = await joinMachine(t, owner, { name: 'no-opt-in', info: INFO });
+    const refused = await grantExec(t, owner, other.machine_id);
+    assert.equal(refused.status, 409);
+    assert.equal((await refused.json()).error.code, 'EXEC_NOT_ALLOWED_LOCALLY');
+    // Validation.
+    for (const body of [
+      { command: '', machineIds: 'all' },
+      { command: 'x'.repeat(5000), machineIds: 'all' },
+      { command: 'id', machineIds: 'all', timeoutSec: 601 },
+      { command: 'id', machineIds: 'all', timeoutSec: 0 },
+      { command: 'id', machineIds: [] },
+      { command: 'id' },
+    ])
+      assert.equal(
+        (await t.http('/api/fleet/runs', { cookie: owner, body })).status,
+        400,
+        JSON.stringify(body).slice(0, 80),
+      );
+    assert.equal((await t.http('/api/fleet/runs', { body: { command: 'id' } })).status, 401);
+    assert.equal((await t.http('/api/fleet/runs')).status, 401);
+  } finally {
+    await t.close();
+  }
+});
+
+test('fleet runs: bulk run queues where allowed, reports skips, returns exit code and capped output', async () => {
+  const t = await boot();
+  try {
+    const owner = await t.user('erin');
+    const stranger = await t.user('frank');
+    const web = await joinMachine(t, owner, { name: 'web' });
+    const db = await joinMachine(t, owner, { name: 'db' });
+    const old = await joinMachine(t, owner, { name: 'old', info: INFO });
+    const theirs = await joinMachine(t, stranger, { name: 'theirs' });
+    assert.equal((await grantExec(t, owner, web.machine_id)).status, 200);
+    // A granted machine whose agent stops reporting its opt-in (turned off, or downgraded)
+    // is skipped rather than sent a command it will refuse.
+    assert.equal((await grantExec(t, owner, db.machine_id)).status, 200);
+    await report(t, db, INFO);
+    const run = await (
+      await t.http('/api/fleet/runs', {
+        cookie: owner,
+        body: {
+          command: 'uptime',
+          timeoutSec: 30,
+          machineIds: [web.machine_id, db.machine_id, old.machine_id, theirs.machine_id],
+        },
+      })
+    ).json();
+    assert.match(run.id, /^r_/);
+    assert.equal(run.queued, 1);
+    assert.equal(run.skipped, 3);
+    const by = Object.fromEntries(run.results.map((r) => [r.machine_id, r]));
+    assert.equal(by[web.machine_id].status, 'queued');
+    assert.equal(by[db.machine_id].code, 'EXEC_NOT_ALLOWED_LOCALLY');
+    assert.equal(by[old.machine_id].code, 'ACTIONS_OFF');
+    assert.equal(
+      by[theirs.machine_id].code,
+      'NOT_FOUND',
+      'another account’s machine is never touched',
+    );
+    assert.equal(by[theirs.machine_id].machine_name, '', 'and its name is not revealed');
+    // "all" covers the account's machines only.
+    const all = await (
+      await t.http('/api/fleet/runs', {
+        cookie: owner,
+        body: { command: 'true', machineIds: 'all' },
+      })
+    ).json();
+    assert.deepEqual(
+      all.results.map((r) => r.machine_id).sort(),
+      [web.machine_id, db.machine_id, old.machine_id].sort(),
+    );
+    // The stranger's agent gets nothing; ours gets the command with its timeout.
+    assert.deepEqual((await report(t, theirs)).actions, []);
+    const beat = await report(t, web);
+    const first = beat.actions.find((a) => a.id === by[web.machine_id].action_id);
+    assert.deepEqual(first, { id: first.id, action: 'exec', command: 'uptime', timeout: 30 });
+    let state = await (await t.http(`/api/fleet/runs/${run.id}`, { cookie: owner })).json();
+    assert.equal(state.finished, false);
+    assert.equal(state.results.find((r) => r.machine_id === web.machine_id).status, 'running');
+    // Results: exit code, stdout and stderr each capped to the last 64 KiB.
+    const big = 'a'.repeat(100 * 1024) + 'END';
+    const posted = await t.http(`/api/fleet/actions/${first.id}/result`, {
+      bearer: web.agent_key,
+      body: { status: 'failed', exit_code: 2, stdout: big, stderr: 'boom\n' },
+    });
+    assert.equal(posted.status, 200);
+    state = await (await t.http(`/api/fleet/runs/${run.id}`, { cookie: owner })).json();
+    assert.equal(state.finished, true);
+    const done = state.results.find((r) => r.machine_id === web.machine_id);
+    assert.equal(done.status, 'failed');
+    assert.equal(done.exit_code, 2);
+    assert.ok(Buffer.byteLength(done.stdout) <= 64 * 1024 + 4, `${Buffer.byteLength(done.stdout)}`);
+    assert.ok(done.stdout.startsWith('…') && done.stdout.endsWith('END'), 'keeps the tail');
+    assert.equal(done.stderr, 'boom\n');
+    // The machine's action history keeps a 16 KiB copy.
+    const listed = (await (await t.http('/api/fleet/machines', { cookie: owner })).json()).find(
+      (m) => m.id === web.machine_id,
+    );
+    const hist = listed.actions.find((a) => a.id === first.id);
+    assert.equal(hist.action, 'exec');
+    assert.ok(Buffer.byteLength(hist.output) <= 16 * 1024 + 4);
+    // History lists both runs, newest first, without output; strangers cannot read it.
+    const history = await (await t.http('/api/fleet/runs', { cookie: owner })).json();
+    assert.deepEqual(
+      history.map((r) => r.id),
+      [all.id, run.id],
+    );
+    assert.equal(history[1].command, 'uptime');
+    assert.equal(history[1].results[0].stdout, undefined);
+    assert.equal((await t.http(`/api/fleet/runs/${run.id}`, { cookie: stranger })).status, 404);
+    assert.deepEqual(await (await t.http('/api/fleet/runs', { cookie: stranger })).json(), []);
+    // The CLI (a `w3bs login` bearer) can run too, and the audit line says so.
+    const cli = await (
+      await t.http('/api/fleet/runs', {
+        bearer: await t.oauthToken(owner),
+        body: { command: 'hostname', machineIds: [web.machine_id] },
+      })
+    ).json();
+    assert.equal(cli.via, 'cli');
+    assert.equal(cli.queued, 1);
+  } finally {
+    await t.close();
+  }
+});
+
+test('fleet runs: turning Run commands off stops a queued command at the next report', async () => {
+  const t = await boot();
+  try {
+    const owner = await t.user('gina');
+    const m = await joinMachine(t, owner, { name: 'box' });
+    await grantExec(t, owner, m.machine_id);
+    const queued = await (
+      await t.http(`/api/fleet/machines/${m.machine_id}/actions`, {
+        cookie: owner,
+        body: { action: 'exec', command: 'reboot' },
+      })
+    ).json();
+    assert.equal(queued.status, 'queued');
+    assert.match(queued.run_id, /^r_/);
+    assert.equal((await grantExec(t, owner, m.machine_id, false)).status, 200);
+    assert.deepEqual((await report(t, m)).actions, []);
+    const run = await (await t.http(`/api/fleet/runs/${queued.run_id}`, { cookie: owner })).json();
+    assert.equal(run.results[0].status, 'failed');
+    assert.match(run.results[0].reason, /terminal\.exec was off/);
+    // An agent that refuses (no local opt-in, or too old to know exec) reports why.
+    await grantExec(t, owner, m.machine_id);
+    const again = await (
+      await t.http(`/api/fleet/machines/${m.machine_id}/actions`, {
+        cookie: owner,
+        body: { action: 'exec', command: 'id' },
+      })
+    ).json();
+    await report(t, m);
+    await t.http(`/api/fleet/actions/${again.id}/result`, {
+      bearer: m.agent_key,
+      body: {
+        status: 'failed',
+        output: 'unknown action "exec"; allowed: refresh, update, restart-desktop',
+      },
+    });
+    const refused = await (
+      await t.http(`/api/fleet/runs/${again.run_id}`, { cookie: owner })
+    ).json();
+    assert.equal(refused.results[0].status, 'failed');
+    assert.equal(refused.results[0].exit_code, null);
+    assert.match(refused.results[0].reason, /unknown action/);
+  } finally {
+    await t.close();
+  }
+});

@@ -2203,6 +2203,55 @@ fleet-bar {
   margin-top: 12px;
   font-size: 13px;
 }
+.fleet-run {
+  border-left: 3px solid var(--red, #c0392b);
+}
+.fleet-run textarea {
+  width: 100%;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 13px;
+}
+.fleet-warning {
+  font-size: 13px;
+}
+.fleet-run-targets {
+  margin: 10px 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.fleet-run-machines {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+  gap: 4px 12px;
+  margin-top: 6px;
+}
+.fleet-run-machines .unavailable {
+  opacity: 0.65;
+}
+.fleet-run-current:not(:empty) {
+  margin-top: 14px;
+}
+.fleet-run-result {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.fleet-run-result pre {
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.fleet-stderr {
+  border-left: 3px solid var(--orange);
+}
+.fleet-run-history {
+  margin-top: 12px;
+  font-size: 13px;
+}
+.fleet-run-history li {
+  margin: 6px 0;
+}
 .fleet-history ul {
   list-style: none;
   padding: 0;

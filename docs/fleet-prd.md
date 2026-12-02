@@ -4,7 +4,7 @@
 **Date:** October 19, 2026  
 **Owner:** Profullstack, Inc.  
 **Product home:** https://w3bs.org/fleet  
-**Status:** Specification with an incremental permissions implementation. Today's Fleet includes servers, live stats, three allowlisted actions, screen sharing, OpenDevice inventories and per-machine permission checks for supported tasks. Team roles, shell, file access, desktop app automation and the native app remain proposed work.
+**Status:** Specification with an incremental permissions implementation. Today's Fleet includes servers, live stats, three allowlisted actions, Run commands across many machines (since 2026-12-02), screen sharing, OpenDevice inventories and per-machine permission checks for supported tasks. Team roles, an interactive shell, file access, desktop app automation and the native app remain proposed work.
 
 ## 1 Direction
 
@@ -17,7 +17,9 @@ Both use the same API, CLI (`w3bs fleet …`), MCP tools and TUI, per the house 
 
 ## 2 What exists today
 
-`w3bs fleet join <token>` enrolls a machine; `w3bs fleet agent` reports hostname, OS, kernel, CPU, memory, root disk, load, uptime and the w3bs version every 30 seconds. The owner can grant each supported task separately: report now, update w3bs packages, restart the desktop layer, view a screen and control a screen. Every Fleet task request from the page, API or CLI checks the same server policy; a queued task is checked again when the agent asks for work. New grants are off by default. A machine’s local OS permission remains an independent gate. Shell, files and browser DevTools are not implemented in the current Fleet agent. Limits: 50 machines per account, free.
+`w3bs fleet join <token>` enrolls a machine; `w3bs fleet agent` reports hostname, OS, kernel, CPU, memory, root disk, load, uptime and the w3bs version every 30 seconds. The owner can grant each supported task separately: report now, update w3bs packages, restart the desktop layer, view a screen and control a screen. Every Fleet task request from the page, API or CLI checks the same server policy; a queued task is checked again when the agent asks for work. New grants are off by default. A machine’s local OS permission remains an independent gate. An interactive shell, files and browser DevTools are not implemented in the current Fleet agent. Limits: 50 machines per account, free.
+
+**Run commands (since 2026-12-02, w3bs 0.1.24).** The owner can send one shell command to many machines as a _run_ from the page (**Run a command**), `w3bs fleet run "CMD" --on all|m1,m2`, or `POST /api/fleet/runs {command, machineIds | "all", timeoutSec}`. A machine runs it only with three yeses: its `terminal.exec` permission (off by default, granted per machine by the owner, checked when the run is made and again at heartbeat), the agent's local opt-in (`w3bs fleet allow-exec on` or `join --allow-exec`, kept in `fleet.json` and enforced by the agent, so a web account alone cannot run code on a machine that never agreed), and the owner's request. The agent runs `/bin/sh -c` as its own user (never escalates), up to 600 s, killing the process group on timeout, and reports the exit code with the last 64 KB of stdout and of stderr. Targets that cannot take part are reported as skipped with the reason. Commands not picked up within 15 minutes are dropped. Every run is an audit record (who, when, web or cli, command, targets, each result): `GET /api/fleet/runs`, `GET /api/fleet/runs/<id>`, `w3bs fleet runs [id]`. User guide: [fleet-run.md](fleet-run.md).
 
 **Inventory (since 2026-10-28).** An account can also store an [OpenDevice](https://logicsrc.com/docs/opendevice) inventory: one JSON file listing every device it runs, agent or not, with provider, location and what each costs. w3bs.org reads it with the shared package [`@profullstack/fleet`](https://www.npmjs.com/package/@profullstack/fleet) (the same reader ThreatCrush uses): `validateInventory` on write, `matchAgents` to pair inventory devices with joined machines by id, name or hostname (or outright, when a device lists `{"name": "w3bs", "id": "m_…"}` in its `agents`), `fleetCost` for the monthly run rate. The fleet page shows one row per device with its class and $/mo, joined machines with their live stats, devices without an agent with a join hint, and the monthly total. Totals stay per currency; a device with no stated amount shows as _unstated_ and is never guessed or converted.
 
@@ -51,14 +53,15 @@ Adopt the model ThreatCrush runs in production: organization, teams under it, fl
 
 Fleet stores a separate owner grant for every supported capability. A missing grant means denied. Changing a grant is available through the Fleet page or owner API, so CLI and browser calls pass through the same check. The agent heartbeat checks the grant again before queued work leaves the server. Revoking screen access closes live Fleet screen sessions. Unsupported capabilities (HQTerm shell, file read/write, browser DevTools and general desktop app use) appear as unavailable, never as working toggles. When those agents ship, each tool must call the same permission service and honor device-local controls.
 
-| Permission                                                                        | Today                               | Default                                |
-| --------------------------------------------------------------------------------- | ----------------------------------- | -------------------------------------- |
-| `system.refresh`                                                                  | Report now                          | Denied                                 |
-| `system.update`                                                                   | Update w3bs                         | Denied                                 |
-| `desktop.restart`                                                                 | Restart the desktop layer           | Denied                                 |
-| `desktop.view`                                                                    | View the configured screen relay    | Denied unless chosen during enrollment |
-| `desktop.control`                                                                 | Control the configured screen relay | Denied unless chosen during enrollment |
-| `terminal.shell`, `files.read`, `files.write`, `browser.devtools`, `desktop.apps` | Not in the current agent            | Denied and unavailable                 |
+| Permission                                                                        | Today                               | Default                                                                  |
+| --------------------------------------------------------------------------------- | ----------------------------------- | ------------------------------------------------------------------------ |
+| `system.refresh`                                                                  | Report now                          | Denied                                                                   |
+| `system.update`                                                                   | Update w3bs                         | Denied                                                                   |
+| `desktop.restart`                                                                 | Restart the desktop layer           | Denied                                                                   |
+| `desktop.view`                                                                    | View the configured screen relay    | Denied unless chosen during enrollment                                   |
+| `desktop.control`                                                                 | Control the configured screen relay | Denied unless chosen during enrollment                                   |
+| `terminal.exec`                                                                   | Run commands (`sh -c`, agent user)  | Denied; also needs the agent's local opt-in (`w3bs fleet allow-exec on`) |
+| `terminal.shell`, `files.read`, `files.write`, `browser.devtools`, `desktop.apps` | Not in the current agent            | Denied and unavailable                                                   |
 
 ## 5 Cloud app (w3bs.org/fleet)
 
@@ -77,6 +80,8 @@ Fleet stores a separate owner grant for every supported capability. A missing gr
 - Bundles the `w3bs` CLI; signed builds for Linux (AppImage, Flatpak, apk on W3BS OS), macOS (notarized dmg) and Windows (MSIX/MSI), distributed through w3bs.org/packages and signed with W3BS-SIGN-1.
 
 ## 7 Remote shell
+
+One-shot commands across many machines shipped first as Run commands (§2, `terminal.exec`). The interactive shell below remains proposed.
 
 `w3bs fleet shell <device>` and a terminal in both apps: the agent opens an outbound WebSocket (same relay as screens), a PTY runs as the agent's user, and the session is recorded only in the audit log (start, end, who), never its content. Off by default per device; enabling it is a separate choice from actions and screens.
 
@@ -102,6 +107,6 @@ Keep Fleet free at the current 50 devices per account. Teams above that, longer 
 | F1    | Device classes and tags in the data model; desktops and laptops (Linux, macOS, Windows agent with tray toggle) |
 | F2    | Teams, fleets, roles, invites, agent keys (ThreatCrush model)                                                  |
 | F3    | W3BS Fleet desktop app (Linux, macOS, Windows) with local discovery and agentless SSH devices                  |
-| F4    | Remote shell, alerts (email, desktop, smshub), bulk actions                                                    |
+| F4    | Remote shell, alerts (email, desktop, smshub), bulk actions. Shipped: Run commands (bulk `sh -c` runs, audit)  |
 | F5    | Android agent in the W3BS app and built into W3BS Mobile; iOS companion app with what iOS allows               |
 | F6    | Apple MDM track for iPhone/iPad fleets (separate enrollment and Apple requirements)                            |
