@@ -180,6 +180,25 @@ jobs:
             mv "$2" "out/$name" && gh release upload os-images "out/$name" && echo "$name" >> have.txt && rm -f "out/$name"
           }
           gh release download os-images --pattern tags.json --output tags.json 2>/dev/null || echo '{}' > tags.json
+          # A release holds at most 1000 assets (HTTP 422 "file_count limited to 1000", 2026-12-02),
+          # so first delete every sha256-* asset that neither the images being published nor the
+          # tags w3bs.org serves now (tags.json, until it is replaced below) still reference.
+          walk() { # index digest -> it, its platform manifests, their configs and layers
+            echo "$1"
+            for child in $(crane manifest "$IMAGE@$1" | jq -r '.manifests[]?.digest'); do
+              echo "$child"; crane manifest "$IMAGE@$child" | jq -r '.config.digest, .layers[].digest'
+            done
+          }
+          { for tag in server desktop shell; do walk "$(crane digest "$IMAGE:$tag")"; done
+            for d in $(jq -r '.[]' tags.json); do walk "$d" || true; done; } | sed 's/:/-/' | sort -u > keep.txt
+          [ "$(wc -l < keep.txt)" -gt 10 ] || { echo "refusing to prune: keep list looks wrong"; exit 1; }
+          pruned=0
+          for name in $(grep '^sha256-' have.txt | sort -u); do
+            grep -qx "$name" keep.txt && continue
+            gh release delete-asset os-images "$name" --yes && pruned=$((pruned + 1))
+          done
+          grep -vxFf <(grep '^sha256-' have.txt | grep -vxFf keep.txt) have.txt > have2.txt || true; mv have2.txt have.txt
+          echo "Pruned $pruned unreferenced assets from os-images" >> "$GITHUB_STEP_SUMMARY"
           for tag in server desktop shell; do
             index=$(crane digest "$IMAGE:$tag")
             crane manifest "$IMAGE@$index" > m.json && put "$index" m.json
