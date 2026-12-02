@@ -18,7 +18,7 @@
       "vendor": "Profullstack",
       "license": "MIT",
       "agentic": true,
-      "latest_version": "0.130.0"
+      "latest_version": "0.131.1"
     },
     {
       "id": "profullstack.com/cli-tools",
@@ -179,7 +179,7 @@
       "vendor": "Profullstack",
       "license": "MIT",
       "agentic": false,
-      "latest_version": "0.3.138"
+      "latest_version": "0.3.144"
     },
     {
       "id": "infernetprotocol.com/infernet",
@@ -343,7 +343,7 @@
       "vendor": "Profullstack",
       "license": "MIT",
       "agentic": false,
-      "latest_version": "3.22.0"
+      "latest_version": "3.23.0"
     },
     {
       "id": "logicsrc.com/opencontext",
@@ -797,7 +797,7 @@
       "vendor": "Anthropic",
       "license": "proprietary",
       "agentic": true,
-      "latest_version": "2.1.333"
+      "latest_version": "2.1.334"
     },
     {
       "id": "openai.com/codex",
@@ -835,7 +835,7 @@
       "vendor": "GitHub",
       "license": "proprietary",
       "agentic": true,
-      "latest_version": "1.0.117"
+      "latest_version": "1.0.118"
     },
     {
       "id": "aider.chat/aider",
@@ -944,7 +944,7 @@
       "vendor": "Alibaba Qwen",
       "license": "Apache-2.0",
       "agentic": true,
-      "latest_version": "0.29.1"
+      "latest_version": "0.29.2"
     },
     {
       "id": "kiro.dev/kiro-cli",
@@ -1056,7 +1056,7 @@
       "vendor": "Mistral AI",
       "license": "Apache-2.0",
       "agentic": true,
-      "latest_version": "3.1.5"
+      "latest_version": "3.2.0"
     },
     {
       "id": "openhands.dev/openhands-cli",
@@ -1207,7 +1207,7 @@
       "vendor": "Daniel Miessler",
       "license": "MIT",
       "agentic": false,
-      "latest_version": "1.4.587"
+      "latest_version": "1.4.588"
     },
     {
       "id": "w3bs.org/agentic-desktop-layer",
@@ -2100,7 +2100,7 @@
       "vendor": "Hanzo AI",
       "license": "Apache-2.0",
       "agentic": true,
-      "latest_version": "8.5.1496"
+      "latest_version": "8.5.1498"
     },
     {
       "id": "github.com/tuxcleaner",
