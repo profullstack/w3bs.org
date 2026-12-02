@@ -1,0 +1,86 @@
+# W3BS OS in virtual machines (os/vm): boot the Lima template and build the devvm layer on a
+# KVM runner, with this checkout's convert.sh (served to the guest from the runner, in place
+# of https://w3bs.org/os/convert.sh, so a pull request tests its own script).
+name: os-vm
+
+on:
+  push:
+    branches: [main]
+    paths: ["os/vm/**", ".github/workflows/os-vm.yml"]
+  pull_request:
+    paths: ["os/vm/**", ".github/workflows/os-vm.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LIMA_VERSION: "2.3.0"
+  # The guest reaches the runner here (Lima's user-mode network).
+  LOCAL_URL: "http://host.lima.internal:8099"
+
+jobs:
+  lima:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: KVM, QEMU and Lima
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf >/dev/null
+          curl -fsSL "https://github.com/lima-vm/lima/releases/download/v$LIMA_VERSION/lima-$LIMA_VERSION-Linux-x86_64.tar.gz" | sudo tar -xz -C /usr/local
+          limactl --version
+      - name: Serve this checkout's os/vm to the guest
+        run: |
+          (cd os/vm && nohup python3 -m http.server 8099 --bind 0.0.0.0 >/tmp/http.log 2>&1 &)
+          sed "s|https://w3bs.org/os/convert.sh|$LOCAL_URL/convert.sh|" os/vm/lima/w3bs-os.yaml > /tmp/w3bs-os.yaml
+          grep -q "$LOCAL_URL/convert.sh" /tmp/w3bs-os.yaml
+      - name: limactl start (the template's probe waits for W3BS OS)
+        run: limactl start --tty=false --name w3bs --cpus 4 --memory 8 /tmp/w3bs-os.yaml
+      - name: W3BS OS in the VM
+        run: |
+          set -x
+          limactl shell w3bs cat /etc/w3bs-os-release
+          limactl shell w3bs grep -q '^EDITION=lima$' /etc/w3bs-os-release
+          limactl shell w3bs sh -c 'getent passwd "$(id -un)" | cut -d: -f7' | grep -qx /usr/bin/zsh
+          limactl shell w3bs zsh -lc 'w3bs --version && node --version && bun --version && pnpm --version && command -v readm3 hqterm threatcrush'
+      - name: Logs
+        if: failure()
+        run: |
+          limactl shell w3bs sudo cat /var/log/w3bs-os-convert.log || true
+          limactl shell w3bs sudo tail -n 100 /var/log/cloud-init-output.log || true
+          cat ~/.lima/w3bs/ha.stderr.log | tail -n 50 || true
+          cat /tmp/http.log || true
+
+  devvm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: KVM, QEMU, Lima and devvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf >/dev/null
+          curl -fsSL "https://github.com/lima-vm/lima/releases/download/v$LIMA_VERSION/lima-$LIMA_VERSION-Linux-x86_64.tar.gz" | sudo tar -xz -C /usr/local
+          curl -fsSL https://github.com/devvmhq/devvm/releases/latest/download/install.sh | bash -s -- --yes
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: The w3bs layer, with this checkout's convert.sh
+        run: |
+          (cd os/vm && nohup python3 -m http.server 8099 --bind 0.0.0.0 >/tmp/http.log 2>&1 &)
+          mkdir -p ~/.config/devvm/layers
+          sed "s|https://w3bs.org/os/convert.sh|$LOCAL_URL/convert.sh|" os/vm/devvm/w3bs.sh > ~/.config/devvm/layers/w3bs.sh
+          cp os/vm/devvm/w3bs.policy ~/.config/devvm/layers/w3bs.policy
+          devvm --version
+          devvm doctor || true
+      - name: devvm build --from debian:13 w3bs
+        run: devvm build --no-input --verbose --from debian:13 w3bs
+      - name: devvm build --from w3bs.org/os:server w3bs (the Alpine Docker edition)
+        run: devvm build --no-input --verbose --from w3bs.org/os:server w3bs
+      - name: Logs
+        if: failure()
+        run: cat /tmp/http.log || true

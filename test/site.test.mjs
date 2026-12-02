@@ -172,6 +172,22 @@ test('/os offers only what exists: Docker now, the ISO from the newest os-v* rel
     assert.doesNotMatch(html, /\.iso"/);
     assert.match(html, /nothing can replace iOS/);
     assert.match(html, /Debug desktop and phone apps in one place/);
+    // Virtual machines: the Lima template and the devvm layer, and the files they fetch.
+    assert.match(html, /VIRTUAL MACHINES · LIMA AND DEVVM/);
+    assert.match(html, /limactl start --name w3bs https:\/\/w3bs\.org\/os\/lima\.yaml/);
+    assert.match(html, /devvm --from debian:13 --layers w3bs/);
+    for (const [path, type, check] of [
+      ['/os/lima.yaml', /yaml/, /^- template:_images\/debian-13$/m],
+      ['/os/convert.sh', /shellscript/, /\nmain "\$@"\n$/],
+      ['/os/devvm/w3bs.sh', /shellscript/, /w3bs-os-convert --part system --edition devvm/],
+      ['/os/devvm/w3bs.policy', /text\/plain/, /^\*\.w3bs\.org$/m],
+    ]) {
+      const r = await fetch(`${t.base}${path}`);
+      assert.equal(r.status, 200, path);
+      assert.match(r.headers.get('content-type'), type, path);
+      assert.match(await r.text(), check, path);
+    }
+    assert.equal((await fetch(`${t.base}/os/version`)).status, 404, 'no release, no version');
 
     latest = {
       version: '0.1.0-preview',
@@ -192,6 +208,7 @@ test('/os offers only what exists: Docker now, the ISO from the newest os-v* rel
     assert.match(live, /PCS, INTEL MACS AND VPS SERVERS · ISO 0\.1\.0-preview · PREVIEW/);
     assert.equal(live.match(/Download the ISO/g).length, 1, 'one ISO, one button');
     assert.match(live, /APPLE SILICON MACS/);
+    assert.equal(await (await fetch(`${t.base}/os/version`)).text(), '0.1.0-preview\n');
     assert.match(live, /href="[^"]*\.iso\.torrent">\.torrent<\/a>/);
     assert.match(live, /href="magnet:\?xt=urn:btih:a{40}/);
     const prd = await fetch(`${t.base}/docs/os-prd.md`);

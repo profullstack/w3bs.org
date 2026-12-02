@@ -27,6 +27,8 @@ COPY --chown=bun:bun de ./de
 # W3BS Training: the hosted workspace app (src/server.mjs mounts training/hosted-routes.mjs)
 # and the installers served at /training/install.sh and /training/install.ps1.
 COPY --chown=bun:bun training ./training
+# W3BS OS for VMs, served at /os/convert.sh, /os/lima.yaml and /os/devvm/w3bs.{sh,policy}.
+COPY --chown=bun:bun os/vm ./os/vm
 # Operators re-scan a package by hand with: bun scripts/scan-packages.mjs --record <id>
 COPY --chown=bun:bun scripts/scan-packages.mjs ./scripts/scan-packages.mjs
 # Production storage is PostgreSQL (DATABASE_URL). Without it the store falls

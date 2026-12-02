@@ -1,0 +1,5 @@
+# Hosts a devvm VM with the w3bs layer reaches on the allowlist tier: the W3BS registry,
+# its package index and the w3bs CLI's updates. A package you `w3bs install` downloads from
+# its publisher's host: allow that host too (devvm network allow <host>).
+w3bs.org
+*.w3bs.org
