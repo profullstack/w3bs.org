@@ -43,6 +43,8 @@ Apps:
   fleet      w3bs fleet join <token>  add this machine to your fleet on w3bs.org/fleet
              w3bs fleet ls            your machines, online state and health
              w3bs fleet run <m> <a>   queue refresh, update or restart-desktop on a machine
+             w3bs fleet run CMD --on all   run a shell command across your fleet
+             w3bs fleet allow-exec on let w3bs.org/fleet run commands on this machine
              w3bs fleet inventory import <file>  store your OpenDevice inventory (every device)
              w3bs fleet cost          every device, agent or not, and the monthly total
              w3bs fleet screen on     let the fleet owner watch this desktop (VNC, view only)
@@ -646,8 +648,21 @@ enum FleetCmd {
         /// The local VNC server to share (with --screen)
         #[arg(long, value_name = "HOST:PORT", default_value = screen::DEFAULT_VNC, requires = "screen")]
         vnc: String,
+        /// Let w3bs.org/fleet run shell commands here as this user, once the owner also grants
+        /// the machine's Run commands permission (see `w3bs fleet allow-exec`)
+        #[arg(long)]
+        allow_exec: bool,
         #[command(flatten)]
         a: Api,
+    },
+    /// Let w3bs.org/fleet run shell commands on this machine (as the agent's user, never more):
+    /// on, off, or no argument to show the setting. The owner must also grant the machine's
+    /// Run commands permission on w3bs.org/fleet.
+    AllowExec {
+        #[arg(value_parser = ["on", "off"])]
+        state: Option<String>,
+        #[arg(long, hide = true, value_name = "PATH")]
+        config: Option<PathBuf>,
     },
     /// Let the fleet owner watch this machine's desktop on w3bs.org/fleet/<id>/screen, through
     /// a local VNC server (see w3bs.org/docs/fleet-screen.md). Outbound only; view only unless
@@ -691,12 +706,30 @@ enum FleetCmd {
         #[command(flatten)]
         a: Api,
     },
-    /// Queue an action on a machine: refresh, update or restart-desktop
+    /// Queue an action on a machine (`run <machine> refresh|update|restart-desktop`), or run a
+    /// shell command across your fleet (`run "uptime" --on all` or `--on web1,db1`)
     Run {
-        /// Machine name or id from `w3bs fleet ls`
-        machine: String,
-        /// refresh | update | restart-desktop
-        action: String,
+        /// Machine name or id from `w3bs fleet ls`; with --on, the shell command (quote it)
+        target: String,
+        /// refresh | update | restart-desktop (without --on)
+        action: Option<String>,
+        /// Run TARGET as a shell command on these machines: all, or names or ids separated by
+        /// commas. Machines without the Run commands permission are reported as skipped
+        #[arg(long, value_name = "all|M1,M2")]
+        on: Option<String>,
+        /// Seconds the command may run on each machine (1-600)
+        #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=600))]
+        timeout: u64,
+        /// Print the run id and return without waiting for the results
+        #[arg(long)]
+        no_wait: bool,
+        #[command(flatten)]
+        a: Api,
+    },
+    /// Recent command runs (who ran what, where, and how it went), or one run's output
+    Runs {
+        /// A run id from `w3bs fleet runs` to show each machine's exit code and output
+        id: Option<String>,
         #[command(flatten)]
         a: Api,
     },
@@ -1102,7 +1135,8 @@ fn main() {
     }
     let mut code = res.result.exit_code();
     // `os setup --json` reports the script's own exit code as its exit code.
-    if res.operation == "os.setup" && let Some(c) = res.data.get("exit_code").and_then(|c| c.as_i64()) {
+    // `fleet run --on` exits 1 unless every machine ran the command and it exited 0.
+    if matches!(res.operation.as_str(), "os.setup" | "fleet.exec" | "fleet.runs") && let Some(c) = res.data.get("exit_code").and_then(|c| c.as_i64()) {
         code = c as i32;
     }
     if res.result == Overall::Ok && res.data.get("handoff").and_then(|h| h.as_bool()) == Some(true) {
@@ -1455,12 +1489,12 @@ async fn run_fleet(cmd: FleetCmd) -> (&'static str, w3bs_core::Result<OperationR
         )
     };
     match cmd {
-        FleetCmd::Join { token, name, no_service, screen: mode, vnc, a } => {
+        FleetCmd::Join { token, name, no_service, screen: mode, vnc, allow_exec, a } => {
             let share = mode.as_deref().and_then(screen::Mode::parse).map(|mode| screen::Screen { mode, vnc });
             if let Some(Err(e)) = share.as_ref().map(|s| screen::check_addr(&s.vnc)) {
                 return ("fleet.join", Err(w3bs_core::Error::usage("BAD_VNC_ADDRESS", e)));
             }
-            ("fleet.join", account("fleet.join", &a, |o| async move { fleet::join(&o, &token, name.as_deref(), no_service, share).await }).await)
+            ("fleet.join", account("fleet.join", &a, |o| async move { fleet::join(&o, &token, name.as_deref(), no_service, share, allow_exec).await }).await)
         }
         FleetCmd::Screen { action, config } => {
             let change = match action {
@@ -1483,7 +1517,14 @@ async fn run_fleet(cmd: FleetCmd) -> (&'static str, w3bs_core::Result<OperationR
         FleetCmd::Status { config } => local("fleet.status", fleet::status(config.as_deref())),
         FleetCmd::Leave { config } => local("fleet.leave", fleet::leave(config.as_deref()).await),
         FleetCmd::Ls { a } => ("fleet.ls", account("fleet.ls", &a, |o| async move { fleet::ls(&o).await }).await),
-        FleetCmd::Run { machine, action, a } => ("fleet.run", account("fleet.run", &a, |o| async move { fleet::run_action(&o, &machine, &action).await }).await),
+        FleetCmd::Run { target, action, on, timeout, no_wait, a } => match (on, action) {
+            (Some(on), None) => ("fleet.exec", account("fleet.exec", &a, |o| async move { fleet::run_command(&o, &target, &on, timeout, !no_wait).await }).await),
+            (Some(_), Some(_)) => ("fleet.exec", Err(w3bs_core::Error::usage("BAD_ARGUMENTS", "with --on, give only the command, quoted: w3bs fleet run \"uptime\" --on all"))),
+            (None, Some(action)) => ("fleet.run", account("fleet.run", &a, |o| async move { fleet::run_action(&o, &target, &action).await }).await),
+            (None, None) => ("fleet.run", Err(w3bs_core::Error::usage("MISSING_ACTION", "give an action (w3bs fleet run <machine> update) or run a command with --on (w3bs fleet run \"uptime\" --on all)"))),
+        },
+        FleetCmd::Runs { id, a } => ("fleet.runs", account("fleet.runs", &a, |o| async move { fleet::runs(&o, id.as_deref()).await }).await),
+        FleetCmd::AllowExec { state, config } => local("fleet.allow_exec", fleet::allow_exec_set(config.as_deref(), state.as_deref().map(|s| s == "on"))),
         FleetCmd::Rm { machine, a } => ("fleet.rm", account("fleet.rm", &a, |o| async move { fleet::rm(&o, &machine).await }).await),
         FleetCmd::Inventory { action } => match action {
             InventoryCmd::Import { file, a } => ("fleet.inventory.import", account("fleet.inventory.import", &a, |o| async move { fleet::inventory_import(&o, &file).await }).await),

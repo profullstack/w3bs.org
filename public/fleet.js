@@ -12,6 +12,12 @@ const ACTION_PERMISSION = {
   update: 'system.update',
   'restart-desktop': 'desktop.restart',
 };
+// Run a command (declared up here: the first render() fills its machine list).
+const runForm = document.querySelector('form[data-form="fleet-run"]');
+const runMachines = document.getElementById('fleet-run-machines');
+const runCurrent = document.getElementById('fleet-run-current');
+const runHistory = document.getElementById('fleet-run-history');
+let latestMachines = data.machines;
 
 async function call(path, { method = 'GET', body } = {}) {
   const response = await fetch(path, {
@@ -189,6 +195,10 @@ function card(machine) {
     ],
     ['Agent user', info.user],
     [
+      'Run commands',
+      info.exec ? 'opted in on the machine' : 'not opted in (w3bs fleet allow-exec on)',
+    ],
+    [
       'Screen',
       info.screen &&
         `${info.screen.mode === 'control' ? 'view and control' : 'view only'} · ${
@@ -210,14 +220,18 @@ function card(machine) {
   const capabilities = Object.entries(PERMISSIONS).map(([key, permission]) => {
     const screenReady =
       (key !== 'desktop.view' || Boolean(info.screen?.mode)) &&
-      (key !== 'desktop.control' || info.screen?.mode === 'control');
+      (key !== 'desktop.control' || info.screen?.mode === 'control') &&
+      // Run commands can be turned off any time, but on only once the machine opted in.
+      (key !== 'terminal.exec' || info.exec === true || machine.permissions?.[key] === true);
     const enabled = permission.available && screenReady;
     const unavailableReason = !permission.available
       ? `${permission.description} Not available in this Fleet agent yet.`
       : !screenReady
         ? key === 'desktop.view'
           ? 'Turn on screen sharing on the machine first.'
-          : 'Set the machine screen mode to control first.'
+          : key === 'terminal.exec'
+            ? 'On the machine, run w3bs fleet allow-exec on first (w3bs 0.1.24 or later).'
+            : 'Set the machine screen mode to control first.'
         : permission.description;
     const input = el('input', {
       type: 'checkbox',
@@ -444,6 +458,8 @@ function summary(view) {
 
 function render(view) {
   summary(view);
+  latestMachines = view.machines;
+  runTargets(view.machines);
   const table = deviceTable(view);
   devicesBox.replaceChildren(...(table ? [table] : []));
   list.replaceChildren(
@@ -545,6 +561,7 @@ form.addEventListener('submit', async (event) => {
       body: {
         name: values.get('name') || undefined,
         allowActions: values.get('allowActions') === '1',
+        allowExec: values.get('allowExec') === '1',
         screen: values.get('screen') || undefined,
       },
     });
@@ -575,5 +592,164 @@ inventoryForm?.addEventListener('submit', async (event) => {
     await refresh();
   } catch (error) {
     status.textContent = error.message;
+  }
+});
+
+// ------------------------------------------------------------------ Run a command
+function canRun(m) {
+  return m.permissions?.['terminal.exec'] === true && m.info?.exec === true;
+}
+
+// One checkbox per joined machine; ticks survive the 10 s refresh.
+function runTargets(machines) {
+  if (!runMachines) return;
+  const ticked = new Set(
+    [...runMachines.querySelectorAll('input:checked')].map((input) => input.value),
+  );
+  const all = runForm?.elements.all?.checked;
+  runMachines.replaceChildren(
+    ...(machines.length
+      ? machines.map((m) => {
+          const ok = canRun(m);
+          const why = ok
+            ? m.online
+              ? ''
+              : 'offline: runs if it checks in within 15 minutes'
+            : m.permissions?.['terminal.exec']
+              ? 'not opted in on the machine (w3bs fleet allow-exec on)'
+              : 'Run commands permission is off';
+          return el('label', { className: `consent${ok ? '' : ' unavailable'}` }, [
+            el('input', {
+              type: 'checkbox',
+              name: 'machine',
+              value: m.id,
+              checked: ok && (all || ticked.has(m.id)),
+              disabled: !ok || all,
+            }),
+            ` ${m.name}`,
+            why ? el('small', { className: 'muted', textContent: ` · ${why}` }) : null,
+          ]);
+        })
+      : [el('p', { className: 'muted', textContent: 'No joined machines yet.' })]),
+  );
+}
+const STATUS_CLASS = { done: 'green', failed: 'red', skipped: '' };
+function resultView(r) {
+  const failed = r.status === 'done' && r.exit_code !== 0 && r.exit_code != null;
+  return el('article', { className: 'fleet-run-result' }, [
+    el('div', { className: 'fleet-head' }, [
+      el('strong', { textContent: r.machine_name || r.machine_id }),
+      el('span', {
+        className: `pill ${failed ? 'red' : (STATUS_CLASS[r.status] ?? '')}`,
+        textContent: r.exit_code != null ? `${r.status} · exit ${r.exit_code}` : r.status,
+      }),
+    ]),
+    r.reason ? el('p', { className: 'muted', textContent: r.reason }) : null,
+    r.stdout ? el('pre', { className: 'instructions', textContent: r.stdout }) : null,
+    r.stderr ? el('pre', { className: 'instructions fleet-stderr', textContent: r.stderr }) : null,
+  ]);
+}
+function runView(run) {
+  const counts = Object.entries(run.counts || {})
+    .map(([k, n]) => `${n} ${k}`)
+    .join(' · ');
+  return el('div', {}, [
+    el('p', {}, [
+      el('code', { textContent: run.command }),
+      el('span', {
+        className: 'muted',
+        textContent: ` · ${ago(run.created_at)} · ${counts}${run.finished ? '' : ' · waiting…'}`,
+      }),
+    ]),
+    ...run.results.map(resultView),
+  ]);
+}
+
+let runTimer;
+async function watchRun(id) {
+  clearTimeout(runTimer);
+  try {
+    const run = await call(`/api/fleet/runs/${encodeURIComponent(id)}`);
+    runCurrent.replaceChildren(runView(run));
+    if (!run.finished) {
+      runTimer = setTimeout(() => watchRun(id), 2000);
+      return;
+    }
+    await loadRuns();
+  } catch (error) {
+    runCurrent.replaceChildren(el('p', { className: 'form-status', textContent: error.message }));
+  }
+}
+
+async function loadRuns() {
+  if (!runHistory) return;
+  try {
+    const list = await call('/api/fleet/runs');
+    runHistory.replaceChildren(
+      ...(list.length
+        ? [
+            el(
+              'ul',
+              {},
+              list.map((run) =>
+                el('li', {}, [
+                  el('button', {
+                    className: 'small-button',
+                    type: 'button',
+                    textContent: 'Show',
+                    dataset: { action: 'show-run', id: run.id },
+                  }),
+                  ' ',
+                  el('code', { textContent: run.command.slice(0, 120) }),
+                  el('span', {
+                    className: 'muted',
+                    textContent: ` · ${ago(run.created_at)} · ${Object.entries(run.counts)
+                      .map(([k, n]) => `${n} ${k}`)
+                      .join(' · ')}`,
+                  }),
+                ]),
+              ),
+            ),
+          ]
+        : [el('p', { className: 'muted', textContent: 'No runs yet.' })]),
+    );
+  } catch {
+    // The next run reloads it.
+  }
+}
+loadRuns();
+
+runForm?.elements.all?.addEventListener('change', () => runTargets(latestMachines));
+document.addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-action="show-run"]');
+  if (button) watchRun(button.dataset.id);
+});
+runForm?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const status = runForm.querySelector('.form-status');
+  status.textContent = '';
+  const values = new FormData(runForm);
+  const command = String(values.get('command') || '');
+  const all = values.get('all') === '1';
+  const machineIds = all ? 'all' : values.getAll('machine').map(String);
+  if (!all && !machineIds.length) {
+    status.textContent = 'Tick at least one machine, or All.';
+    return;
+  }
+  const where = all ? 'every machine with Run commands' : `${machineIds.length} machine(s)`;
+  if (!confirm(`Run this on ${where}?\n\n${command}`)) return;
+  const button = runForm.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    const run = await call('/api/fleet/runs', {
+      method: 'POST',
+      body: { command, timeoutSec: Number(values.get('timeoutSec')) || undefined, machineIds },
+    });
+    status.textContent = `Queued on ${run.queued}, skipped ${run.skipped}.`;
+    await watchRun(run.id);
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
   }
 });

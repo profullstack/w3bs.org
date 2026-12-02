@@ -3,6 +3,13 @@
 // are a fixed allowlist, queued only by the owner, and only on machines that joined
 // with actions allowed; the agent enforces the same list on its side.
 //
+// Run commands (`terminal.exec`): the owner can send one shell command to many machines
+// at once as a "run". It needs three yeses: the per-machine Fleet permission (checked when
+// the run is made and again when the agent picks it up), the agent's own local opt-in
+// (`w3bs fleet allow-exec on`, enforced on the machine, so a web account alone cannot run
+// code on a box that never opted in), and the owner's request. Every run is kept as an
+// audit record: who, when, the command and each target with its result or skip reason.
+//
 // An account can also store an OpenDevice inventory (logicsrc.com/docs/opendevice):
 // every device it runs, servers to phones, with what each costs a month. The fleet
 // view merges it with the enrolled machines through @profullstack/fleet, so devices
@@ -24,7 +31,11 @@ const tables = () => `
   CREATE TABLE IF NOT EXISTS fleet_actions (id TEXT PRIMARY KEY, machine_id TEXT NOT NULL REFERENCES fleet_machines(id) ON DELETE CASCADE, user_id TEXT NOT NULL, action TEXT NOT NULL, status TEXT NOT NULL, output TEXT NOT NULL, created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT);
   CREATE INDEX IF NOT EXISTS fleet_actions_machine ON fleet_actions(machine_id, created_at);
   CREATE TABLE IF NOT EXISTS fleet_machine_permissions (machine_id TEXT NOT NULL REFERENCES fleet_machines(id) ON DELETE CASCADE, permission TEXT NOT NULL, enabled INTEGER NOT NULL, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(machine_id, permission));
-  CREATE TABLE IF NOT EXISTS fleet_inventories (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, document TEXT NOT NULL, updated_at TEXT NOT NULL);`;
+  CREATE TABLE IF NOT EXISTS fleet_inventories (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, document TEXT NOT NULL, updated_at TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS fleet_runs (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, command TEXT NOT NULL, timeout_s INTEGER NOT NULL, targets TEXT NOT NULL, via TEXT NOT NULL, created_at TEXT NOT NULL);
+  CREATE INDEX IF NOT EXISTS fleet_runs_user ON fleet_runs(user_id, created_at);
+  CREATE TABLE IF NOT EXISTS fleet_run_results (run_id TEXT NOT NULL REFERENCES fleet_runs(id) ON DELETE CASCADE, machine_id TEXT NOT NULL, machine_name TEXT NOT NULL, action_id TEXT, status TEXT NOT NULL, reason TEXT NOT NULL, exit_code INTEGER, stdout TEXT NOT NULL, stderr TEXT NOT NULL, created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT, PRIMARY KEY(run_id, machine_id));
+  CREATE INDEX IF NOT EXISTS fleet_run_results_action ON fleet_run_results(action_id);`;
 export const FLEET_SCHEMA = { sqlite: tables(), postgres: tables() };
 
 export const ACTIONS = {
@@ -62,6 +73,12 @@ export const PERMISSIONS = {
     description: 'Send keyboard and pointer input through the configured screen relay.',
     available: true,
   },
+  'terminal.exec': {
+    label: 'Run commands',
+    description:
+      'Run shell commands you send from Fleet, as the agent user (root if the agent runs as root). The machine must also opt in locally: w3bs fleet allow-exec on.',
+    available: true,
+  },
   'terminal.shell': {
     label: 'Terminal shell (HQTerm)',
     description: 'Run a scoped terminal task as the machine agent user.',
@@ -92,9 +109,12 @@ const ACTION_PERMISSION = {
   refresh: 'system.refresh',
   update: 'system.update',
   'restart-desktop': 'desktop.restart',
+  exec: 'terminal.exec',
 };
+// What the old "allow actions" opt-in covers, and nothing more: never Run commands.
+const LEGACY_ACTION_PERMISSIONS = ['system.refresh', 'system.update', 'desktop.restart'];
 // Labels for the history list: the actions above plus what the relay logs.
-export const HISTORY = { ...ACTIONS, screen: 'Screen session' };
+export const HISTORY = { ...ACTIONS, exec: 'Command', screen: 'Screen session' };
 export const SCREEN_MODES = ['view', 'control'];
 // The limits /pricing states; change them here and the page follows.
 export const FLEET_LIMITS = {
@@ -108,6 +128,13 @@ export const FLEET_LIMITS = {
   actionOutputKB: 16, // the tail of an action's output that is kept
   inventoryDevices: 500, // devices in one OpenDevice inventory
   inventoryKB: 256, // the largest inventory document stored
+  execCommandBytes: 4096, // the longest command a run may send
+  execTimeoutSeconds: 600, // the most a command may run on a machine
+  execDefaultTimeoutSeconds: 60,
+  execOutputKB: 64, // the tail of stdout, and of stderr, kept per machine
+  execQueueMinutes: 15, // a command not picked up by then is dropped, never run late
+  runsPerMinute: 10, // per account
+  runsKept: 100, // newest runs per account keep their output; older ones keep the audit line
 };
 const INTERVAL = FLEET_LIMITS.intervalSeconds;
 const ONLINE_WITHIN = FLEET_LIMITS.offlineAfterSeconds * 1000;
@@ -116,11 +143,25 @@ const ACTION_TIMEOUT = FLEET_LIMITS.actionTimeoutMinutes * 60 * 1000;
 const MAX_MACHINES = FLEET_LIMITS.machines;
 const HISTORY_KEPT = FLEET_LIMITS.actionHistory;
 
+const EXEC_OUTPUT = FLEET_LIMITS.execOutputKB * 1024;
+const EXEC_QUEUE = FLEET_LIMITS.execQueueMinutes * 60 * 1000;
+const FINAL = ['done', 'failed', 'skipped'];
+
 const random = (bytes = 32) => randomBytes(bytes).toString('base64url');
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 const nowIso = () => new Date().toISOString();
 const later = (ms) => new Date(Date.now() + ms).toISOString();
 const fail = (code, message, status = 400) => new W3bsError(code, message, status);
+
+// The last `max` bytes of a text, marked when cut.
+function capTail(value, max) {
+  const bytes = Buffer.from(String(value ?? ''), 'utf8');
+  if (bytes.length <= max) return bytes.toString('utf8');
+  return `…${bytes
+    .subarray(bytes.length - max)
+    .toString('utf8')
+    .replace(/^\uFFFD+/, '')}`;
+}
 
 function cleanName(value, fallback) {
   const name = String(value ?? '')
@@ -161,6 +202,9 @@ function cleanInfo(info) {
         ? { installed: Boolean(source.desktop.installed), active: Boolean(source.desktop.active) }
         : undefined,
     user: text(source.user, 64),
+    // The agent's local opt-in for Run commands (`w3bs fleet allow-exec on`). Old agents
+    // do not report it, which reads as not opted in.
+    exec: source.exec === true ? true : undefined,
     screen:
       source.screen && SCREEN_MODES.includes(source.screen.mode)
         ? {
@@ -198,7 +242,7 @@ export function createFleet(db, { events } = {}) {
         // Compatibility for machines enrolled before per-task policies shipped. The
         // old owner opt-in covers only the three fixed actions. A configured screen
         // is an explicit local opt-in for its selected view/control mode.
-        if (machine.allow_actions && Object.values(ACTION_PERMISSION).includes(permission))
+        if (Number(machine.allow_actions) && LEGACY_ACTION_PERMISSIONS.includes(permission))
           return [permission, true];
         if (permission === 'desktop.view') return [permission, Boolean(info.screen?.mode)];
         if (permission === 'desktop.control') return [permission, info.screen?.mode === 'control'];
@@ -216,9 +260,28 @@ export function createFleet(db, { events } = {}) {
     finished_at: row.finished_at,
   });
   async function expireActions() {
+    const at = nowIso();
     await db.run(
       "UPDATE fleet_actions SET status = 'failed', output = 'No result from the machine in 20 minutes.', finished_at = ? WHERE status = 'running' AND started_at < ?",
-      [nowIso(), later(-ACTION_TIMEOUT)],
+      [at, later(-ACTION_TIMEOUT)],
+    );
+    await db.run(
+      "UPDATE fleet_run_results SET status = 'failed', reason = 'No result from the machine in 20 minutes.', finished_at = ? WHERE status = 'running' AND started_at < ?",
+      [at, later(-ACTION_TIMEOUT)],
+    );
+    // A command nobody picked up in time is dropped, so an offline box never runs it late.
+    const late = later(-EXEC_QUEUE);
+    await db.run(
+      "UPDATE fleet_actions SET status = 'failed', output = ?, finished_at = ? WHERE action = 'exec' AND status = 'queued' AND created_at < ?",
+      [`Not picked up within ${FLEET_LIMITS.execQueueMinutes} minutes; dropped.`, at, late],
+    );
+    await db.run(
+      "UPDATE fleet_run_results SET status = 'failed', reason = ?, finished_at = ? WHERE status = 'queued' AND created_at < ?",
+      [
+        `The machine did not check in within ${FLEET_LIMITS.execQueueMinutes} minutes; the command was dropped, not run.`,
+        at,
+        late,
+      ],
     );
   }
 
@@ -321,16 +384,36 @@ export function createFleet(db, { events } = {}) {
       const actions = [];
       for (const action of queued) {
         const permission = ACTION_PERMISSION[action.action];
+        // The grant is checked again here: turning a permission off stops work already queued.
         if (!permission || !grants[permission]) {
+          const why = `Permission ${permission ?? 'unknown'} was off when the agent checked in.`;
           await tx.run(
             "UPDATE fleet_actions SET status = 'failed', output = ?, finished_at = ? WHERE id = ?",
-            [
-              `Permission ${permission ?? 'unknown'} was off when the agent checked in.`,
-              nowIso(),
-              action.id,
-            ],
+            [why, nowIso(), action.id],
+          );
+          await tx.run(
+            "UPDATE fleet_run_results SET status = 'failed', reason = ?, finished_at = ? WHERE action_id = ?",
+            [why, nowIso(), action.id],
           );
           continue;
+        }
+        if (action.action === 'exec') {
+          const run = await tx.get(
+            'SELECT r.command, r.timeout_s FROM fleet_run_results x JOIN fleet_runs r ON r.id = x.run_id WHERE x.action_id = ?',
+            [action.id],
+          );
+          if (!run) {
+            await tx.run(
+              "UPDATE fleet_actions SET status = 'failed', output = 'The run was deleted.', finished_at = ? WHERE id = ?",
+              [nowIso(), action.id],
+            );
+            continue;
+          }
+          await tx.run(
+            "UPDATE fleet_run_results SET status = 'running', started_at = ? WHERE action_id = ?",
+            [nowIso(), action.id],
+          );
+          Object.assign(action, { command: run.command, timeout: Number(run.timeout_s) });
         }
         await tx.run("UPDATE fleet_actions SET status = 'running', started_at = ? WHERE id = ?", [
           nowIso(),
@@ -344,20 +427,43 @@ export function createFleet(db, { events } = {}) {
     await events?.firstReport(machine.user_id);
     return reply;
   }
-  async function actionResult(key, id, { status, output }) {
+  async function actionResult(key, id, { status, output, exit_code, stdout, stderr, reason }) {
     const machine = await agentMachine(key);
     if (!machine) throw fail('UNKNOWN_MACHINE', 'This machine is not in a fleet.', 401);
     const finished = status === 'done' ? 'done' : 'failed';
-    await db.run(
-      "UPDATE fleet_actions SET status = ?, output = ?, finished_at = ? WHERE id = ? AND machine_id = ? AND status = 'running'",
-      [
-        finished,
-        String(output ?? '').slice(-FLEET_LIMITS.actionOutputKB * 1024),
-        nowIso(),
-        String(id),
-        machine.id,
-      ],
-    );
+    const at = nowIso();
+    const exit = Number.isInteger(exit_code) ? exit_code : null;
+    const out = capTail(stdout, EXEC_OUTPUT);
+    const err = capTail(stderr, EXEC_OUTPUT);
+    // An exec result may leave out the combined output; history shows the tail of both.
+    const combined =
+      output ?? [out, err].filter(Boolean).join(out && !out.endsWith('\n') && err ? '\n' : '');
+    await db.transaction(async (tx) => {
+      const action = await tx.get(
+        "SELECT id FROM fleet_actions WHERE id = ? AND machine_id = ? AND status = 'running'",
+        [String(id), machine.id],
+      );
+      if (!action) return;
+      await tx.run(
+        'UPDATE fleet_actions SET status = ?, output = ?, finished_at = ? WHERE id = ?',
+        [finished, capTail(combined, FLEET_LIMITS.actionOutputKB * 1024), at, action.id],
+      );
+      await tx.run(
+        "UPDATE fleet_run_results SET status = ?, reason = ?, exit_code = ?, stdout = ?, stderr = ?, finished_at = ? WHERE action_id = ? AND machine_id = ? AND status = 'running'",
+        [
+          finished,
+          String(
+            reason ?? (finished === 'done' ? '' : exit === null ? String(output ?? '') : ''),
+          ).slice(0, 2000),
+          exit,
+          out,
+          err,
+          at,
+          action.id,
+          machine.id,
+        ],
+      );
+    });
     return { ok: true };
   }
   async function leave(key) {
@@ -395,7 +501,18 @@ export function createFleet(db, { events } = {}) {
     if (!row) throw fail('NOT_FOUND', 'No such machine in your fleet.', 404);
     return row;
   }
-  async function queueAction(userId, id, action) {
+  async function queueAction(userId, id, action, options = {}) {
+    if (action === 'exec') {
+      const run = await createRun(userId, { ...options, machineIds: [String(id)] });
+      const [result] = run.results;
+      if (result.status === 'skipped')
+        throw fail(
+          result.code ?? 'ACTIONS_OFF',
+          result.reason,
+          result.code === 'NOT_FOUND' ? 404 : 409,
+        );
+      return { id: result.action_id, action: 'exec', status: 'queued', run_id: run.id };
+    }
     const machine = await owned(userId, id);
     if (!Object.hasOwn(ACTIONS, action))
       throw fail('UNKNOWN_ACTION', `Actions: ${Object.keys(ACTIONS).join(', ')}.`);
@@ -456,12 +573,223 @@ export function createFleet(db, { events } = {}) {
         'Set the machine screen mode to control before granting desktop control.',
         409,
       );
+    if (enabled && permission === 'terminal.exec' && JSON.parse(machine.info).exec !== true)
+      throw fail(
+        'EXEC_NOT_ALLOWED_LOCALLY',
+        'This machine has not opted in to Run commands. On the machine, run: w3bs fleet allow-exec on (needs w3bs 0.1.24 or later), then grant it here.',
+        409,
+      );
     await db.run(
       'INSERT INTO fleet_machine_permissions VALUES (?, ?, ?, ?, ?) ON CONFLICT(machine_id, permission) DO UPDATE SET enabled = excluded.enabled, updated_by = excluded.updated_by, updated_at = excluded.updated_at',
       [machine.id, permission, enabled ? 1 : 0, userId, nowIso()],
     );
     return { machine_id: machine.id, permissions: await permissionMap(machine) };
   }
+  // ------------------------------------------------------------------ runs
+  // One shell command sent to many machines. Each target gets a result row: queued (with
+  // its fleet_actions id) or skipped with the reason, so the owner sees exactly where it
+  // went and where it did not.
+  function checkCommand(command, timeoutSec) {
+    if (typeof command !== 'string' || !command.trim())
+      throw fail('INVALID_COMMAND', 'Send a command to run.');
+    if (Buffer.byteLength(command) > FLEET_LIMITS.execCommandBytes)
+      throw fail(
+        'INVALID_COMMAND',
+        `A command is at most ${FLEET_LIMITS.execCommandBytes} bytes; put longer scripts in a file on the machines.`,
+      );
+    if (command.includes('\0')) throw fail('INVALID_COMMAND', 'A command cannot contain NUL.');
+    const timeout = timeoutSec ?? FLEET_LIMITS.execDefaultTimeoutSeconds;
+    if (!Number.isInteger(timeout) || timeout < 1 || timeout > FLEET_LIMITS.execTimeoutSeconds)
+      throw fail(
+        'INVALID_TIMEOUT',
+        `timeoutSec is a whole number of seconds from 1 to ${FLEET_LIMITS.execTimeoutSeconds}.`,
+      );
+    return timeout;
+  }
+  async function createRun(userId, { command, timeoutSec, machineIds, via = 'api' } = {}) {
+    const timeout = checkCommand(command, timeoutSec);
+    if (machineIds !== 'all' && !(Array.isArray(machineIds) && machineIds.length))
+      throw fail('INVALID_TARGETS', 'Send machineIds: an array of machine ids, or "all".');
+    if (Array.isArray(machineIds) && machineIds.length > MAX_MACHINES)
+      throw fail('INVALID_TARGETS', `A run targets at most ${MAX_MACHINES} machines.`);
+    const recent = await db.get(
+      'SELECT COUNT(*) AS n FROM fleet_runs WHERE user_id = ? AND created_at > ?',
+      [userId, later(-60_000)],
+    );
+    if (Number(recent.n) >= FLEET_LIMITS.runsPerMinute)
+      throw fail(
+        'TOO_MANY_RUNS',
+        `Up to ${FLEET_LIMITS.runsPerMinute} runs a minute; wait a moment.`,
+        429,
+      );
+    await expireActions();
+    const mine = await db.all(
+      'SELECT * FROM fleet_machines WHERE user_id = ? ORDER BY name, created_at',
+      [userId],
+    );
+    const byId = new Map(mine.map((row) => [row.id, row]));
+    const wanted =
+      machineIds === 'all'
+        ? mine.map((row) => row.id)
+        : [...new Set(machineIds.map((value) => String(value).slice(0, 64)))];
+    const run = {
+      id: `r_${random(9)}`,
+      command,
+      timeout_s: timeout,
+      targets: machineIds === 'all' ? 'all' : wanted,
+      via: ['web', 'cli', 'api'].includes(via) ? via : 'api',
+      created_at: nowIso(),
+    };
+    const results = [];
+    await db.transaction(async (tx) => {
+      await tx.run('INSERT INTO fleet_runs VALUES (?, ?, ?, ?, ?, ?, ?)', [
+        run.id,
+        userId,
+        command,
+        timeout,
+        JSON.stringify(run.targets),
+        run.via,
+        run.created_at,
+      ]);
+      for (const machineId of wanted) {
+        const machine = byId.get(machineId);
+        const result = {
+          machine_id: machineId,
+          machine_name: machine?.name ?? '',
+          action_id: null,
+          status: 'skipped',
+          reason: '',
+        };
+        if (!machine) {
+          // Never confirms whether the id exists in someone else's fleet.
+          Object.assign(result, { code: 'NOT_FOUND', reason: 'No such machine in your fleet.' });
+        } else if (!(await permissionMap(machine, tx))['terminal.exec']) {
+          Object.assign(result, {
+            code: 'ACTIONS_OFF',
+            reason: `The “${PERMISSIONS['terminal.exec'].label}” permission is off for this machine.`,
+          });
+        } else if (JSON.parse(machine.info).exec !== true) {
+          Object.assign(result, {
+            code: 'EXEC_NOT_ALLOWED_LOCALLY',
+            reason:
+              'The machine has not opted in locally (w3bs fleet allow-exec on, w3bs 0.1.24 or later).',
+          });
+        } else {
+          const pending = await tx.get(
+            "SELECT COUNT(*) AS n FROM fleet_actions WHERE machine_id = ? AND status IN ('queued', 'running')",
+            [machine.id],
+          );
+          if (Number(pending.n) >= FLEET_LIMITS.pendingActions)
+            Object.assign(result, {
+              code: 'BUSY',
+              reason: `${FLEET_LIMITS.pendingActions} actions are already waiting on this machine.`,
+            });
+          else {
+            result.action_id = `a_${random(9)}`;
+            result.status = 'queued';
+            await tx.run(
+              "INSERT INTO fleet_actions VALUES (?, ?, ?, 'exec', 'queued', '', ?, NULL, NULL)",
+              [result.action_id, machine.id, userId, run.created_at],
+            );
+            await tx.run(
+              `DELETE FROM fleet_actions WHERE machine_id = ? AND id NOT IN (SELECT id FROM fleet_actions WHERE machine_id = ? ORDER BY created_at DESC LIMIT ${HISTORY_KEPT})`,
+              [machine.id, machine.id],
+            );
+          }
+        }
+        await tx.run(
+          "INSERT INTO fleet_run_results VALUES (?, ?, ?, ?, ?, ?, NULL, '', '', ?, NULL, ?)",
+          [
+            run.id,
+            machineId,
+            result.machine_name,
+            result.action_id,
+            result.status,
+            result.reason,
+            run.created_at,
+            result.status === 'skipped' ? run.created_at : null,
+          ],
+        );
+        results.push(result);
+      }
+      // Older runs keep their audit line (who, when, command, targets, statuses) but drop
+      // their output.
+      await tx.run(
+        `UPDATE fleet_run_results SET stdout = '', stderr = '' WHERE run_id IN (SELECT id FROM fleet_runs WHERE user_id = ? AND id NOT IN (SELECT id FROM fleet_runs WHERE user_id = ? ORDER BY created_at DESC LIMIT ${FLEET_LIMITS.runsKept}))`,
+        [userId, userId],
+      );
+    });
+    return {
+      ...run,
+      queued: results.filter((r) => r.status === 'queued').length,
+      skipped: results.filter((r) => r.status === 'skipped').length,
+      results,
+    };
+  }
+  const resultRow = (row) => ({
+    machine_id: row.machine_id,
+    machine_name: row.machine_name,
+    status: row.status,
+    reason: row.reason,
+    exit_code: row.exit_code == null ? null : Number(row.exit_code),
+    stdout: row.stdout,
+    stderr: row.stderr,
+    created_at: row.created_at,
+    started_at: row.started_at,
+    finished_at: row.finished_at,
+  });
+  const runRow = (row, results) => {
+    const counts = {};
+    for (const r of results) counts[r.status] = (counts[r.status] ?? 0) + 1;
+    return {
+      id: row.id,
+      command: row.command,
+      timeout_s: Number(row.timeout_s),
+      targets: JSON.parse(row.targets),
+      via: row.via,
+      created_at: row.created_at,
+      finished: results.every((r) => FINAL.includes(r.status)),
+      counts,
+      results,
+    };
+  };
+  async function runs(userId, { limit = 20 } = {}) {
+    await expireActions();
+    const n = Math.min(Math.max(Number.parseInt(limit, 10) || 20, 1), FLEET_LIMITS.runsKept);
+    const rows = await db.all(
+      `SELECT * FROM fleet_runs WHERE user_id = ? ORDER BY created_at DESC LIMIT ${n}`,
+      [userId],
+    );
+    return Promise.all(
+      rows.map(async (row) => {
+        const results = await db.all(
+          'SELECT machine_id, machine_name, status, reason, exit_code, created_at, started_at, finished_at FROM fleet_run_results WHERE run_id = ? ORDER BY machine_name, machine_id',
+          [row.id],
+        );
+        return runRow(
+          row,
+          results.map((r) => {
+            const { stdout, stderr, ...rest } = resultRow({ ...r, stdout: '', stderr: '' });
+            return rest;
+          }),
+        );
+      }),
+    );
+  }
+  async function run(userId, id) {
+    await expireActions();
+    const row = await db.get('SELECT * FROM fleet_runs WHERE id = ? AND user_id = ?', [
+      String(id),
+      userId,
+    ]);
+    if (!row) throw fail('NOT_FOUND', 'No such run in your fleet.', 404);
+    const results = await db.all(
+      'SELECT * FROM fleet_run_results WHERE run_id = ? ORDER BY machine_name, machine_id',
+      [row.id],
+    );
+    return runRow(row, results.map(resultRow));
+  }
+
   // A finished (or refused) screen session, kept with the machine's action history.
   async function logScreen(machineId, userId, { status, output, startedAt }) {
     await db.run("INSERT INTO fleet_actions VALUES (?, ?, ?, 'screen', ?, ?, ?, ?, ?)", [
@@ -564,13 +892,14 @@ export function createFleet(db, { events } = {}) {
     // What the invoice actually says, so the page can show a yearly bill as
     // yearly instead of passing its /12 off as a monthly charge. `monthly`
     // from @profullstack/fleet is always normalised and drops the interval.
-    billed: device.cost?.amount == null
-      ? null
-      : {
-          amount: device.cost.amount,
-          interval: device.cost.interval,
-          currency: device.cost.currency ?? null,
-        },
+    billed:
+      device.cost?.amount == null
+        ? null
+        : {
+            amount: device.cost.amount,
+            interval: device.cost.interval,
+            currency: device.cost.currency ?? null,
+          },
   });
   // The whole fleet: enrolled machines (each with its inventory device, if one
   // matches by name, hostname or id), the inventory devices without an agent, and
@@ -642,6 +971,9 @@ export function createFleet(db, { events } = {}) {
     leave,
     machines,
     queueAction,
+    createRun,
+    runs,
+    run,
     setPermission,
     permissions: PERMISSIONS,
     removeMachine,

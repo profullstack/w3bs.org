@@ -16,6 +16,14 @@
 //!
 //! `w3bs fleet screen on` lets the owner watch this machine's desktop from the page; see
 //! `screen.rs`. `w3bs fleet view <machine>` opens that page.
+//!
+//! Run commands: `w3bs fleet run "CMD" --on all|m1,m2` sends one shell command to many
+//! machines. A machine runs it only when three things agree: the owner's request, the
+//! machine's "Run commands" permission on w3bs.org/fleet (checked when queued and again when
+//! handed out), and this machine's own opt-in, `w3bs fleet allow-exec on` (or `join
+//! --allow-exec`), kept in fleet.json and enforced here. Without the local opt-in the agent
+//! refuses, so a web account alone cannot run code on a machine that never agreed. The
+//! command runs as `/bin/sh -c` under the agent's own user, never escalated.
 
 use crate::auth;
 use crate::screen::{self, Screen};
@@ -28,6 +36,13 @@ use w3bs_core::{Error, Result};
 pub const UNIT: &str = "w3bs-fleet.service";
 /// Actions the agent will run, and nothing else.
 pub const ACTIONS: &[&str] = &["refresh", "update", "restart-desktop"];
+/// The longest command, the most seconds it may run, and the tail of stdout and of stderr kept.
+pub const EXEC_COMMAND_LIMIT: usize = 4096;
+pub const EXEC_MAX_TIMEOUT: u64 = 600;
+pub const EXEC_DEFAULT_TIMEOUT: u64 = 60;
+pub const EXEC_OUTPUT_LIMIT: usize = 64 * 1024;
+/// The server takes JSON bodies up to 256 KB; a result is shrunk to fit under this.
+const RESULT_BODY_LIMIT: usize = 240 * 1024;
 /// Exit code of `w3bs fleet agent` when the server no longer knows this machine; the unit
 /// does not restart on it.
 pub const EXIT_REMOVED: i32 = 3;
@@ -51,6 +66,9 @@ pub struct Config {
     pub interval: u64,
     /// Screen sharing, set on this machine only (`w3bs fleet screen on|off`).
     pub screen: Option<Screen>,
+    /// Run commands sent from w3bs.org/fleet, set on this machine only
+    /// (`w3bs fleet allow-exec on|off`, or `join --allow-exec`). Off when absent.
+    pub allow_exec: bool,
 }
 
 impl Config {
@@ -63,6 +81,7 @@ impl Config {
             "allow_actions": self.allow_actions,
             "interval": self.interval,
             "screen": self.screen.as_ref().map(Screen::to_json),
+            "allow_exec": self.allow_exec,
         })
     }
     fn from_json(v: &Value) -> Option<Self> {
@@ -74,6 +93,7 @@ impl Config {
             allow_actions: v["allow_actions"].as_bool().unwrap_or(false),
             interval: clamp_interval(v["interval"].as_u64()),
             screen: Screen::from_json(&v["screen"]),
+            allow_exec: v["allow_exec"].as_bool().unwrap_or(false),
         })
     }
 }
@@ -198,8 +218,9 @@ fn on_path(bin: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
 }
 
-/// What the agent reports. Fields this platform cannot provide are left out.
-pub fn collect_info(screen: Option<&Screen>) -> Value {
+/// What the agent reports. Fields this platform cannot provide are left out. `exec` says this
+/// machine opted in to Run commands (the server shows it; the agent still enforces it).
+pub fn collect_info(screen: Option<&Screen>, exec: bool) -> Value {
     let mut m = Map::new();
     let hostname = read("/proc/sys/kernel/hostname").map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).or_else(|| command_out("hostname", &[]));
     if let Some(h) = hostname {
@@ -244,6 +265,9 @@ pub fn collect_info(screen: Option<&Screen>) -> Value {
     }
     if let Some(s) = screen {
         m.insert("screen".into(), screen::info(s));
+    }
+    if exec {
+        m.insert("exec".into(), true.into());
     }
     Value::Object(m)
 }
@@ -356,6 +380,188 @@ fn run_with_timeout(program: &str, args: &[String], timeout: Duration) -> (bool,
         Some(s) => (s.success(), out),
         None => (false, format!("{out}\n(timed out after {}s)", timeout.as_secs())),
     }
+}
+
+// ------------------------------------------------------------------ run commands
+
+/// What `exec` resolves to: `/bin/sh -c <command>` as this user, or a refusal.
+pub fn plan_exec(allow_exec: bool, command: &str, timeout: Option<u64>) -> Plan {
+    if !allow_exec {
+        return Plan::Reject("Run commands is not allowed on this machine. To allow it, run on the machine: w3bs fleet allow-exec on".into());
+    }
+    if command.trim().is_empty() {
+        return Plan::Reject("empty command".into());
+    }
+    if command.len() > EXEC_COMMAND_LIMIT {
+        return Plan::Reject(format!("command longer than {EXEC_COMMAND_LIMIT} bytes"));
+    }
+    if command.contains('\0') {
+        return Plan::Reject("command contains NUL".into());
+    }
+    let secs = timeout.unwrap_or(EXEC_DEFAULT_TIMEOUT).clamp(1, EXEC_MAX_TIMEOUT);
+    Plan::Run { program: "/bin/sh".into(), args: vec!["-c".into(), command.into()], timeout: Duration::from_secs(secs) }
+}
+
+/// What one command left behind.
+#[derive(Debug, Default, PartialEq)]
+pub struct Captured {
+    /// The exit status; a signal reads as 128 + its number; None when it could not run or timed out.
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
+}
+
+/// The result posted back for an `exec` action: status, exit code, stdout, stderr (each the
+/// last EXEC_OUTPUT_LIMIT bytes) and, when refused, the reason.
+pub fn exec_result<R>(allow_exec: bool, command: &str, timeout: Option<u64>, mut runner: R) -> Value
+where
+    R: FnMut(&str, &[String], Duration) -> Captured,
+{
+    match plan_exec(allow_exec, command, timeout) {
+        Plan::Run { program, args, timeout } => {
+            let c = runner(&program, &args, timeout);
+            let reason = if c.timed_out {
+                format!("timed out after {}s; killed", timeout.as_secs())
+            } else if c.exit_code.is_none() {
+                c.stderr.clone()
+            } else {
+                String::new()
+            };
+            fit_result(json!({
+                "status": if c.exit_code == Some(0) { "done" } else { "failed" },
+                "exit_code": c.exit_code,
+                "stdout": tail(&c.stdout, EXEC_OUTPUT_LIMIT),
+                "stderr": tail(&c.stderr, EXEC_OUTPUT_LIMIT),
+                "reason": reason,
+            }))
+        }
+        Plan::Reject(why) => json!({ "status": "failed", "exit_code": null, "stdout": "", "stderr": "", "reason": why, "output": why }),
+        Plan::Refresh => unreachable!("exec never plans a refresh"),
+    }
+}
+
+/// Shrink stdout and stderr until the JSON body fits what the server accepts (control
+/// characters can grow several times when escaped).
+fn fit_result(mut v: Value) -> Value {
+    let mut limit = EXEC_OUTPUT_LIMIT;
+    while serde_json::to_string(&v).map(|t| t.len()).unwrap_or(0) > RESULT_BODY_LIMIT && limit > 1024 {
+        limit /= 2;
+        for k in ["stdout", "stderr"] {
+            let cut = tail(v[k].as_str().unwrap_or_default(), limit);
+            v[k] = cut.into();
+        }
+    }
+    v
+}
+
+/// Keeps the last `limit` bytes written to it (it grows to twice that before trimming).
+struct TailBuf {
+    buf: Vec<u8>,
+    limit: usize,
+    cut: bool,
+}
+
+impl TailBuf {
+    fn push(&mut self, b: &[u8]) {
+        self.buf.extend_from_slice(b);
+        if self.buf.len() > self.limit * 2 {
+            let drop = self.buf.len() - self.limit;
+            self.buf.drain(..drop);
+            self.cut = true;
+        }
+    }
+    fn text(&self) -> String {
+        let s = String::from_utf8_lossy(&self.buf);
+        let t = tail(s.trim_start_matches('\u{fffd}'), self.limit);
+        if self.cut && !t.starts_with('…') { format!("…{t}") } else { t }
+    }
+}
+
+/// Run a program in its own process group with a deadline, keeping the tail of stdout and
+/// stderr separately. On timeout the whole group is killed, so `sh -c` children go too.
+/// A command that exits but leaves a background process holding its output is not waited
+/// for beyond a short grace period.
+pub fn run_capture(program: &str, args: &[String], timeout: Duration, limit: usize) -> Captured {
+    use std::process::{Command, Stdio};
+    use std::sync::{Arc, Mutex, mpsc};
+    let mut cmd = Command::new(program);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(h) = home().filter(|h| h.is_dir()) {
+        cmd.current_dir(h);
+    }
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return Captured { stderr: format!("could not run {program}: {e}"), ..Default::default() },
+    };
+    let (tx, rx) = mpsc::channel::<()>();
+    let mut bufs = Vec::new();
+    let pipes: [Box<dyn Read + Send>; 2] = [Box::new(child.stdout.take().expect("piped")), Box::new(child.stderr.take().expect("piped"))];
+    for mut pipe in pipes {
+        let buf = Arc::new(Mutex::new(TailBuf { buf: Vec::new(), limit, cut: false }));
+        bufs.push(buf.clone());
+        let done = tx.clone();
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 8192];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if let Ok(mut b) = buf.lock() {
+                            b.push(&chunk[..n]);
+                        }
+                    }
+                }
+            }
+            let _ = done.send(());
+        });
+    }
+    drop(tx);
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                // SAFETY: kill(2) with a negative pid signals the child's own process group,
+                // which process_group(0) created for it; no memory is involved.
+                #[cfg(unix)]
+                let _ = unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(_) => break None,
+        }
+    };
+    let grace = std::time::Instant::now() + Duration::from_secs(2);
+    for _ in 0..2 {
+        let left = grace.saturating_duration_since(std::time::Instant::now());
+        if rx.recv_timeout(left).is_err() {
+            break;
+        }
+    }
+    let text = |b: &Arc<Mutex<TailBuf>>| b.lock().map(|b| b.text()).unwrap_or_default();
+    let (stdout, mut stderr) = (text(&bufs[0]), text(&bufs[1]));
+    let exit_code = status.and_then(exit_code_of);
+    if status.is_none() {
+        if !stderr.is_empty() && !stderr.ends_with('\n') {
+            stderr.push('\n');
+        }
+        stderr.push_str(&format!("(timed out after {}s; killed)", timeout.as_secs()));
+    }
+    Captured { exit_code, stdout, stderr, timed_out: status.is_none() }
+}
+
+#[cfg(unix)]
+fn exit_code_of(s: std::process::ExitStatus) -> Option<i32> {
+    s.code().or_else(|| std::os::unix::process::ExitStatusExt::signal(&s).map(|sig| 128 + sig))
+}
+#[cfg(not(unix))]
+fn exit_code_of(s: std::process::ExitStatus) -> Option<i32> {
+    s.code()
 }
 
 // ------------------------------------------------------------------ systemd
@@ -476,13 +682,13 @@ fn server_error(code: &'static str, status: u16, body: &Value) -> Error {
 
 // ------------------------------------------------------------------ commands
 
-pub async fn join(origin: &str, token: &str, name: Option<&str>, no_service: bool, screen: Option<Screen>) -> Result<Value> {
+pub async fn join(origin: &str, token: &str, name: Option<&str>, no_service: bool, screen: Option<Screen>, allow_exec: bool) -> Result<Value> {
     let path = config_path(None)?;
     if let Some(c) = load_config(&path)? {
         return Err(Error::usage("ALREADY_JOINED", format!("This machine is already in a fleet as {} on {}. Run `w3bs fleet leave` first.", c.name, c.origin)));
     }
     let client = http();
-    let mut body = json!({ "token": token, "info": collect_info(screen.as_ref()) });
+    let mut body = json!({ "token": token, "info": collect_info(screen.as_ref(), allow_exec) });
     if let Some(n) = name {
         body["name"] = n.into();
     }
@@ -498,6 +704,7 @@ pub async fn join(origin: &str, token: &str, name: Option<&str>, no_service: boo
         allow_actions: v["allow_actions"].as_bool().unwrap_or(false),
         interval: clamp_interval(v["interval"].as_u64()),
         screen,
+        allow_exec,
     };
     save_config(&path, &c)?;
     let (service, notes) = if no_service {
@@ -513,6 +720,7 @@ pub async fn join(origin: &str, token: &str, name: Option<&str>, no_service: boo
         "allow_actions": c.allow_actions, "interval": c.interval,
         "service": service, "notes": notes, "config": path,
         "screen": c.screen.as_ref().map(screen::info),
+        "allow_exec": c.allow_exec,
     }))
 }
 
@@ -526,8 +734,8 @@ pub fn status(config: Option<&Path>) -> Result<Value> {
     };
     Ok(json!({
         "origin": c.origin, "machine_id": c.machine_id, "name": c.name,
-        "allow_actions": c.allow_actions, "interval": c.interval,
-        "config": path, "service": unit, "info": collect_info(c.screen.as_ref()),
+        "allow_actions": c.allow_actions, "interval": c.interval, "allow_exec": c.allow_exec,
+        "config": path, "service": unit, "info": collect_info(c.screen.as_ref(), c.allow_exec),
     }))
 }
 
@@ -555,7 +763,7 @@ pub async fn agent(config: Option<&Path>) -> Result<Value> {
                 listener = Some((s.clone(), tokio::spawn(screen::listen(c.origin.clone(), c.agent_key.clone(), s))));
             }
         }
-        let body = json!({ "info": collect_info(c.screen.as_ref()) });
+        let body = json!({ "info": collect_info(c.screen.as_ref(), c.allow_exec) });
         match call(&client, reqwest::Method::POST, &format!("{}/api/fleet/heartbeat", c.origin), Some(&c.agent_key), Some(&body)).await {
             Ok((200, v)) => {
                 backoff = 5;
@@ -564,6 +772,23 @@ pub async fn agent(config: Option<&Path>) -> Result<Value> {
                 for a in v["actions"].as_array().cloned().unwrap_or_default() {
                     let (Some(id), Some(action)) = (a["id"].as_str().map(str::to_owned), a["action"].as_str().map(str::to_owned)) else { continue };
                     eprintln!("w3bs fleet agent: action {action} ({id})");
+                    if action == "exec" {
+                        // Commands run beside the loop, so a long one does not stop the reports.
+                        // The local opt-in is read from fleet.json now, not from the server.
+                        let allow = c.allow_exec;
+                        let command = a["command"].as_str().unwrap_or_default().to_owned();
+                        let timeout = a["timeout"].as_u64();
+                        let (client, origin, key) = (client.clone(), c.origin.clone(), c.agent_key.clone());
+                        tokio::spawn(async move {
+                            let result = tokio::task::spawn_blocking(move || exec_result(allow, &command, timeout, |p: &str, a: &[String], t| run_capture(p, a, t, EXEC_OUTPUT_LIMIT)))
+                                .await
+                                .unwrap_or_else(|_| json!({ "status": "failed", "reason": "the command runner crashed", "output": "the command runner crashed" }));
+                            if let Err(e) = call(&client, reqwest::Method::POST, &format!("{origin}/api/fleet/actions/{id}/result"), Some(&key), Some(&result)).await {
+                                eprintln!("w3bs fleet agent: could not report action {id}: {}", e.message);
+                            }
+                        });
+                        continue;
+                    }
                     let allow = c.allow_actions;
                     let exe = exe.clone();
                     let outcome = tokio::task::spawn_blocking(move || dispatch(allow, &action, &exe, run_with_timeout))
@@ -626,6 +851,24 @@ pub fn screen_set(config: Option<&Path>, change: Option<Option<Screen>>) -> Resu
         "name": c.name, "machine_id": c.machine_id, "origin": c.origin,
         "screen": c.screen.as_ref().map(screen::info),
         "url": format!("{}/fleet/{}/screen", c.origin, c.machine_id),
+    }))
+}
+
+/// `w3bs fleet allow-exec on|off`: whether w3bs.org/fleet may run shell commands on this
+/// machine. `None` shows the setting. The running agent picks the change up on its next report.
+pub fn allow_exec_set(config: Option<&Path>, change: Option<bool>) -> Result<Value> {
+    let path = config_path(config)?;
+    let mut c = require_config(&path)?;
+    if let Some(on) = change {
+        c.allow_exec = on;
+        save_config(&path, &c)?;
+    }
+    Ok(json!({
+        "name": c.name, "machine_id": c.machine_id, "origin": c.origin,
+        "allow_exec": c.allow_exec,
+        "user": std::env::var("USER").ok(),
+        "root": is_root(),
+        "url": format!("{}/fleet#run", c.origin),
     }))
 }
 
@@ -784,6 +1027,84 @@ pub async fn run_action(origin: &str, machine: &str, action: &str) -> Result<Val
     Ok(json!({ "origin": origin, "machine": m["name"], "machine_id": id, "action": v }))
 }
 
+/// `w3bs fleet run "CMD" --on all|m1,m2`: one shell command on many machines. Machines
+/// without the Run commands permission or the local opt-in come back as skipped, with why.
+/// With `wait`, polls until every machine finished (or the command's timeout plus pickup).
+pub async fn run_command(origin: &str, command: &str, on: &str, timeout: u64, wait: bool) -> Result<Value> {
+    if command.trim().is_empty() {
+        return Err(Error::usage("INVALID_COMMAND", "give the command to run, quoted: w3bs fleet run \"uptime\" --on all"));
+    }
+    let token = auth::access_token(origin).await?;
+    let client = http();
+    let targets = if on.trim() == "all" {
+        json!("all")
+    } else {
+        let list = machines(&client, origin, &token).await?;
+        let mut ids = Vec::new();
+        for key in on.split(',').map(str::trim).filter(|k| !k.is_empty()) {
+            let id = find_machine(&list, key)?["id"].as_str().unwrap_or_default().to_owned();
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        if ids.is_empty() {
+            return Err(Error::usage("NO_TARGETS", "--on takes all, or machine names or ids separated by commas"));
+        }
+        json!(ids)
+    };
+    let body = json!({ "command": command, "timeoutSec": timeout, "machineIds": targets });
+    let (status, v) = call(&client, reqwest::Method::POST, &format!("{origin}/api/fleet/runs"), Some(&token), Some(&body)).await?;
+    match status {
+        200 => {}
+        401 => return Err(signed_out(origin)),
+        _ => return Err(server_error("FLEET_RUN_FAILED", status, &v)),
+    }
+    let id = v["id"].as_str().unwrap_or_default().to_owned();
+    if !wait || v["queued"].as_u64().unwrap_or(0) == 0 {
+        return Ok(json!({ "origin": origin, "run": v, "waited": false, "exit_code": run_exit_code(&v) }));
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(timeout + 120);
+    let mut last = v;
+    while std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        match call(&client, reqwest::Method::GET, &format!("{origin}/api/fleet/runs/{id}"), Some(&token), None).await {
+            Ok((200, r)) => {
+                let finished = r["finished"] == true;
+                last = r;
+                if finished {
+                    return Ok(json!({ "origin": origin, "run": last, "waited": true, "exit_code": run_exit_code(&last) }));
+                }
+            }
+            Ok((401, _)) => return Err(signed_out(origin)),
+            _ => {}
+        }
+    }
+    Ok(json!({ "origin": origin, "run": last, "waited": true, "timed_out": true, "exit_code": 1 }))
+}
+
+/// 0 when every targeted machine ran the command and it exited 0; 1 otherwise.
+pub fn run_exit_code(run: &Value) -> i32 {
+    let results = run["results"].as_array().cloned().unwrap_or_default();
+    let ok = !results.is_empty() && results.iter().all(|r| r["status"] == "done" && r["exit_code"].as_i64().unwrap_or(0) == 0);
+    if ok { 0 } else { 1 }
+}
+
+/// `w3bs fleet runs [ID]`: recent runs, or one run with each machine's output.
+pub async fn runs(origin: &str, id: Option<&str>) -> Result<Value> {
+    let token = auth::access_token(origin).await?;
+    let url = match id {
+        Some(id) => format!("{origin}/api/fleet/runs/{id}"),
+        None => format!("{origin}/api/fleet/runs"),
+    };
+    let (status, v) = call(&http(), reqwest::Method::GET, &url, Some(&token), None).await?;
+    match (status, id) {
+        (200, Some(_)) => Ok(json!({ "origin": origin, "run": v, "exit_code": run_exit_code(&v) })),
+        (200, None) => Ok(json!({ "origin": origin, "runs": v })),
+        (401, _) => Err(signed_out(origin)),
+        _ => Err(server_error("FLEET_RUNS_FAILED", status, &v)),
+    }
+}
+
 pub async fn rm(origin: &str, machine: &str) -> Result<Value> {
     let token = auth::access_token(origin).await?;
     let client = http();
@@ -897,6 +1218,66 @@ mod tests {
     }
 
     #[test]
+    fn exec_refused_without_local_opt_in() {
+        let ran = std::cell::Cell::new(false);
+        let runner = |_: &str, _: &[String], _| {
+            ran.set(true);
+            Captured { exit_code: Some(0), ..Default::default() }
+        };
+        let v = exec_result(false, "id", Some(10), runner);
+        assert!(!ran.get(), "nothing runs without w3bs fleet allow-exec on");
+        assert_eq!(v["status"], "failed");
+        assert_eq!(v["exit_code"], Value::Null);
+        assert!(v["reason"].as_str().unwrap().contains("w3bs fleet allow-exec on"));
+        // Allowed: exactly /bin/sh -c <command>, no sudo, timeout clamped to 1..=600.
+        assert_eq!(plan_exec(true, "uptime", Some(9999)), Plan::Run { program: "/bin/sh".into(), args: vec!["-c".into(), "uptime".into()], timeout: Duration::from_secs(EXEC_MAX_TIMEOUT) });
+        assert_eq!(plan_exec(true, "uptime", Some(0)), Plan::Run { program: "/bin/sh".into(), args: vec!["-c".into(), "uptime".into()], timeout: Duration::from_secs(1) });
+        assert_eq!(plan_exec(true, "uptime", None), Plan::Run { program: "/bin/sh".into(), args: vec!["-c".into(), "uptime".into()], timeout: Duration::from_secs(EXEC_DEFAULT_TIMEOUT) });
+        assert!(matches!(plan_exec(true, "  ", None), Plan::Reject(_)));
+        assert!(matches!(plan_exec(true, &"x".repeat(EXEC_COMMAND_LIMIT + 1), None), Plan::Reject(_)));
+        assert!(matches!(plan_exec(true, "a\0b", None), Plan::Reject(_)));
+        // The fixed allowlist still refuses exec: it only runs through plan_exec.
+        assert!(matches!(plan(true, "exec", "/x/w3bs"), Plan::Reject(_)));
+        let v = exec_result(true, "false", None, |_: &str, _: &[String], _| Captured { exit_code: Some(1), stdout: "o".into(), stderr: "e".into(), timed_out: false });
+        assert_eq!((v["status"].as_str(), v["exit_code"].as_i64(), v["stdout"].as_str(), v["stderr"].as_str()), (Some("failed"), Some(1), Some("o"), Some("e")));
+    }
+
+    #[test]
+    fn exec_result_fits_the_server_body_limit() {
+        let ctl = "\u{1}".repeat(EXEC_OUTPUT_LIMIT);
+        let v = exec_result(true, "x", None, |_: &str, _: &[String], _| Captured { exit_code: Some(0), stdout: ctl.clone(), stderr: ctl.clone(), timed_out: false });
+        assert!(serde_json::to_string(&v).unwrap().len() <= RESULT_BODY_LIMIT);
+        assert_eq!(v["status"], "done");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_capture_exit_code_streams_and_caps() {
+        let sh = |cmd: &str, secs: u64, limit: usize| run_capture("/bin/sh", &["-c".into(), cmd.into()], Duration::from_secs(secs), limit);
+        let c = sh("echo out; echo err >&2; exit 3", 10, EXEC_OUTPUT_LIMIT);
+        assert_eq!(c, Captured { exit_code: Some(3), stdout: "out\n".into(), stderr: "err\n".into(), timed_out: false });
+        let c = sh("i=0; while [ $i -lt 3000 ]; do echo 0123456789abcdefghijklmnopqrstuvwxyz; i=$((i+1)); done; echo END", 30, 1024);
+        assert_eq!(c.exit_code, Some(0));
+        assert!(c.stdout.len() <= 1024 + "…".len(), "{}", c.stdout.len());
+        assert!(c.stdout.starts_with('…') && c.stdout.ends_with("END\n"));
+        // A timeout kills the whole group, background children included, and returns promptly.
+        let started = std::time::Instant::now();
+        let c = sh("sleep 30 & sleep 30", 1, 1024);
+        assert!(c.timed_out);
+        assert_eq!(c.exit_code, None);
+        assert!(c.stderr.contains("timed out after 1s"));
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn run_exit_codes() {
+        assert_eq!(run_exit_code(&json!({ "results": [{ "status": "done", "exit_code": 0 }] })), 0);
+        assert_eq!(run_exit_code(&json!({ "results": [{ "status": "done", "exit_code": 0 }, { "status": "skipped" }] })), 1);
+        assert_eq!(run_exit_code(&json!({ "results": [{ "status": "failed", "exit_code": 2 }] })), 1);
+        assert_eq!(run_exit_code(&json!({ "results": [] })), 1);
+    }
+
+    #[test]
     fn output_tail_is_bounded_and_utf8_safe() {
         assert_eq!(tail("short", 16), "short");
         let long = "é".repeat(20_000);
@@ -909,9 +1290,12 @@ mod tests {
     fn config_round_trip_is_private() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("w3bs/fleet.json");
-        let c = Config { origin: "https://w3bs.org".into(), machine_id: "m1".into(), agent_key: "fm_secret".into(), name: "dev2".into(), allow_actions: true, interval: 30, screen: Some(Screen { mode: screen::Mode::View, vnc: "127.0.0.1:5901".into() }) };
+        let c = Config { origin: "https://w3bs.org".into(), machine_id: "m1".into(), agent_key: "fm_secret".into(), name: "dev2".into(), allow_actions: true, interval: 30, screen: Some(Screen { mode: screen::Mode::View, vnc: "127.0.0.1:5901".into() }), allow_exec: true };
         save_config(&path, &c).unwrap();
         assert_eq!(load_config(&path).unwrap(), Some(c));
+        // A fleet.json from before Run commands existed reads as not opted in.
+        std::fs::write(&path, r#"{"origin":"https://w3bs.org","machine_id":"m1","agent_key":"fm_x","name":"a","allow_actions":true,"interval":30}"#).unwrap();
+        assert!(!load_config(&path).unwrap().unwrap().allow_exec);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
