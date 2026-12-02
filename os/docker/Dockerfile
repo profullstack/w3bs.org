@@ -75,6 +75,30 @@ WORKDIR /home/w3bs
 ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/w3bs-os-init"]
 CMD ["/bin/zsh", "-l"]
 
+# --- shell: an SSH box, what c0mpute.com/rent rents as W3BS OS -------------------------
+# linuxserver's openssh-server (Alpine 3.24, s6, sshd on 2222), pinned to the digest
+# c0mpute's rent-a-shell runs, so it takes the same settings (USER_NAME, PUBLIC_KEY, PUID,
+# PGID, PASSWORD_ACCESS, SUDO_ACCESS) and the same CMD; plus W3BS OS: zsh as the login
+# shell, the w3bs CLI and its repository, node, git, Caddy and the release file.
+FROM lscr.io/linuxserver/openssh-server@sha256:6e3ca2367a25ad4601ccc5170c283314bbe8ae3d472ede127a606a751cba5efb AS shell
+LABEL org.opencontainers.image.title="W3BS OS shell" \
+      org.opencontainers.image.description="W3BS OS over SSH: zsh and the w3bs CLI on linuxserver's openssh-server (w3bs.org/os)" \
+      org.opencontainers.image.source="https://github.com/profullstack/w3bs.org" \
+      org.opencontainers.image.licenses="MIT"
+RUN apk add --no-cache zsh zsh-vcs bash ca-certificates curl git nodejs npm tzdata procps less caddy \
+    && mkdir -p /etc/caddy/sites && printf 'import /etc/caddy/sites/*\n' > /etc/caddy/Caddyfile
+COPY --from=rust /usr/local/bin/w3bs /usr/local/bin/w3bs
+COPY registry/FINGERPRINT /usr/share/w3bs-os/FINGERPRINT
+COPY os/docker/zshrc /etc/zsh/zshrc.w3bs
+COPY --chmod=0755 os/docker/shell-init.sh /custom-cont-init.d/50-w3bs-os
+RUN printf 'export PATH="$HOME/.local/bin:$PATH"\n' > /etc/profile.d/w3bs.sh \
+    && cat /etc/zsh/zshrc.w3bs >> /etc/zsh/zshrc && rm /etc/zsh/zshrc.w3bs \
+    && chmod 0755 /usr/share/w3bs-os && chmod 0644 /usr/share/w3bs-os/FINGERPRINT
+ARG W3BS_OS_VERSION=0.1.0
+RUN rel=$(cat /etc/alpine-release) \
+    && printf 'ID=w3bs-os\nNAME="W3BS OS"\nVERSION=%s\nEDITION=docker-shell\nALPINE=%s\nALPINE_BRANCH=v%s\nHOME_URL=https://w3bs.org/os\n' \
+       "$W3BS_OS_VERSION" "$rel" "$(echo "$rel" | cut -d. -f1,2)" > /etc/w3bs-os-release
+
 # --- desktop: server + KDE Plasma on a virtual display + the Agentic Desktop Layer -----
 FROM server AS desktop
 LABEL org.opencontainers.image.title="W3BS OS desktop" \

@@ -47,6 +47,30 @@ jobs:
             [[ $(bindkey "^[OA") == *up-line-or-beginning-search ]]
             print -s "w3bs update"; fc -W
             grep -q "w3bs update" $HISTFILE'
+      - name: Build the shell image
+        run: docker buildx build -f os/docker/Dockerfile --target shell -t w3bs-os:shell --load .
+      - name: the shell image runs as c0mpute's rent-a-shell runs it, and SSH lands in W3BS OS
+        run: |
+          set -eux
+          ssh-keygen -q -t ed25519 -N '' -f key
+          # The flags c0mpute's node gives a rented shell (c0mpute-core rent.rs create_argv).
+          docker run -d --name sh1 -p 2222:2222 --memory 1024m --cpus 1 --pids-limit 512 \
+            --security-opt no-new-privileges --cap-drop ALL \
+            --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE --cap-add FOWNER \
+            --cap-add KILL --cap-add SYS_CHROOT --cap-add AUDIT_WRITE \
+            -e TZ=Etc/UTC -e PUID=1000 -e PGID=1000 -e USER_NAME=c0 -e "PUBLIC_KEY=$(cat key.pub)" \
+            -e PASSWORD_ACCESS=false -e SUDO_ACCESS=false \
+            w3bs-os:shell sh -c 'echo $(( $(date +%s) + 600 )) > /etc/c0mpute-expires; while [ "$(date +%s)" -lt "$(cat /etc/c0mpute-expires)" ]; do sleep 15; done'
+          for i in $(seq 1 30); do ssh -i key -p 2222 -o StrictHostKeyChecking=no -o BatchMode=yes c0@127.0.0.1 true 2>/dev/null && break; sleep 2; done
+          out=$(ssh -i key -p 2222 -o StrictHostKeyChecking=no -o BatchMode=yes c0@127.0.0.1 \
+            'echo "shell=$SHELL"; grep EDITION /etc/w3bs-os-release; w3bs --version; node --version; w3bs repo list')
+          echo "$out"
+          echo "$out" | grep -q 'shell=/bin/zsh'
+          echo "$out" | grep -q 'EDITION=docker-shell'
+          echo "$out" | grep -q "$(cat registry/FINGERPRINT)"
+      - name: shell container logs
+        if: failure()
+        run: docker logs sh1 || true
 
   build:
     if: github.event_name != 'pull_request'
@@ -56,7 +80,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [server, desktop]
+        target: [server, desktop, shell]
         platform:
           - { arch: amd64, runner: ubuntu-latest }
           - { arch: arm64, runner: ubuntu-24.04-arm }
@@ -101,7 +125,7 @@ jobs:
       id-token: write
     strategy:
       matrix:
-        target: [server, desktop]
+        target: [server, desktop, shell]
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -156,7 +180,7 @@ jobs:
             mv "$2" "out/$name" && gh release upload os-images "out/$name" && echo "$name" >> have.txt && rm -f "out/$name"
           }
           gh release download os-images --pattern tags.json --output tags.json 2>/dev/null || echo '{}' > tags.json
-          for tag in server desktop; do
+          for tag in server desktop shell; do
             index=$(crane digest "$IMAGE:$tag")
             crane manifest "$IMAGE@$index" > m.json && put "$index" m.json
             for child in $(crane manifest "$IMAGE@$index" | jq -r '.manifests[].digest'); do
