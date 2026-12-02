@@ -12,7 +12,9 @@
 # bash, where devvm's prompt lives. Source: https://github.com/profullstack/w3bs.org/tree/main/os/vm
 set -euo pipefail
 
-if [ "${devvm_libc:-gnu}" = musl ]; then
+# Alpine by its package manager, as devvm's own prelude does ($devvm_libc is not in every
+# devvm release).
+if command -v apk >/dev/null 2>&1; then
 	# Alpine, such as devvm --from w3bs.org/os:server: W3BS OS's Docker edition is already
 	# W3BS OS, so it needs only the w3bs CLI in this user's home (musl build).
 	curl -fsSL https://w3bs.org/install.sh | W3BS_YES=1 sh
