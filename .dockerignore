@@ -12,5 +12,6 @@
 !desktop/packaging/**
 !de/**
 !training/**
+!os/vm/**
 !bunfig.toml
 !scripts/scan-packages.mjs

@@ -11,6 +11,7 @@ import { dispatch, operations } from './operations.mjs';
 import { createMcp } from './mcp.mjs';
 import { ask as askAgent, agents as askAgents, publicAgent, limiter } from './ask.mjs';
 import { renderPage, scanBadgeSvg, refreshHouseFooter, FOOTER_SCRIPT_SRC } from './site.mjs';
+import { latestOsIso } from './os-releases.mjs';
 import { descriptor } from '@profullstack/footer';
 import { createScanner } from './scan.mjs';
 import { mountAccounts, OPEN_CORS, bearerOf } from './auth-routes.mjs';
@@ -505,6 +506,25 @@ export function createApp({
       res.type(type).set('Cache-Control', 'public, max-age=300').send(readFileSync(path));
     });
   }
+  // W3BS OS in virtual machines (os/vm): the converter, the Lima template and the devvm layer.
+  for (const [route, file, type] of [
+    ['/os/convert.sh', 'convert.sh', 'text/x-shellscript; charset=utf-8'],
+    ['/os/lima.yaml', 'lima/w3bs-os.yaml', 'application/yaml; charset=utf-8'],
+    ['/os/devvm/w3bs.sh', 'devvm/w3bs.sh', 'text/x-shellscript; charset=utf-8'],
+    ['/os/devvm/w3bs.policy', 'devvm/w3bs.policy', 'text/plain; charset=utf-8'],
+  ]) {
+    app.get(route, (_req, res) => {
+      const path = resolve(ROOT, 'os/vm', file);
+      if (!existsSync(path)) throw new W3bsError('NOT_FOUND', 'Not published yet.', 404);
+      res.type(type).set('Cache-Control', 'public, max-age=300').send(readFileSync(path));
+    });
+  }
+  // The newest W3BS OS version (the ISO's), as plain text, for os/vm/convert.sh's release file.
+  app.get('/os/version', async (_req, res) => {
+    const iso = await latestOsIso().catch(() => null);
+    if (!iso?.version) throw new W3bsError('NOT_FOUND', 'No W3BS OS release found.', 404);
+    res.type('text/plain').set('Cache-Control', 'public, max-age=300').send(`${iso.version}\n`);
+  });
   app.get([/^\/desktpo\/?$/, /^\/desktop\/$/], (req, res) => {
     const query = req.originalUrl.indexOf('?');
     res.redirect(301, `/desktop${query === -1 ? '' : req.originalUrl.slice(query)}`);
