@@ -4,6 +4,7 @@ import { marked } from 'marked';
 import { ROOT } from './store.mjs';
 import { W3bsError } from './core.mjs';
 import { FLEET_LIMITS } from './fleet.mjs';
+import { AGENT_OFFERS, AGENT_PLANS } from './fleet-agents.mjs';
 import { TTL } from './accounts.mjs';
 import { buildSuite } from './os-suite.mjs';
 import { latestOsIso } from './os-releases.mjs';
@@ -685,9 +686,25 @@ const UPDATED = '2026-10-15';
 const factTable = (caption, rows) =>
   `<div class="table-wrap"><table class="platform-table fact-table"><caption class="sr-only">${e(caption)}</caption><tbody>${rows.map(([label, value]) => `<tr><th scope="row">${label}</th><td>${value}</td></tr>`).join('')}</tbody></table></div>`;
 const signupActions = `<div class="actions"><a class="button primary" href="/signup?next=%2Ffleet">Create a free account <span aria-hidden="true">↗</span></a><a class="text-link" href="/fleet">Open your fleet <span aria-hidden="true">→</span></a></div>`;
+function agentsPricing() {
+  const F = AGENT_PLANS.free;
+  const P = AGENT_PLANS.pro;
+  const offers = Object.values(AGENT_OFFERS)
+    .map((o) => `$${o.amountUsd} for ${o.days} days`)
+    .join(' or ');
+  return `<section class="section" aria-labelledby="agents-pricing-title"><div class="section-heading"><div><div class="eyebrow">FLEET AGENTS</div><h2 id="agents-pricing-title">Agents on your phone.</h2></div><p>One-tap answers to Claude Code, Codex, Gemini CLI and Aider, the live terminal, and a push when they finish. Pro is paid with crypto or PayPal through CoinPay; each purchase adds days and nothing renews by itself.</p></div>${factTable('Fleet Agents plans', [
+    ['', '<strong>Free</strong> · <strong>Pro</strong> (' + offers + ')'],
+    ['Computers with agent sessions (last 30 days)', `${F.devices} · ${P.devices}`],
+    ['Push notifications, dashboard, live terminal', 'Yes · Yes'],
+    ['Session history', `${F.historyDays} days · ${P.historyDays} days`],
+    ['ask_human questions (MCP) a month', `${F.askHumanPerMonth} · ${P.askHumanPerMonth.toLocaleString('en-US')}`],
+    ['Share links (view only or answer, expire within 72 h)', 'No · Yes'],
+  ])}<div class="actions"><a class="button primary" href="/fleet/agents">Open Agents <span aria-hidden="true">↗</span></a></div></section>`;
+}
 function pricingPage() {
   const L = FLEET_LIMITS;
-  return `<section class="page-head"><div class="eyebrow">PRICING · W3BS FLEET</div><h1>Fleet is <em>free.</em></h1><p>Watch your servers from one page at w3bs.org/fleet. It costs nothing. There is no paid plan and no card to enter, just a username and an email address. Fleet is a beta run by Profullstack, Inc.</p>${signupActions}</section>
+  return `<section class="page-head"><div class="eyebrow">PRICING · W3BS FLEET</div><h1>Fleet is <em>free.</em></h1><p>Watch your servers from one page at w3bs.org/fleet. It costs nothing and needs no card, just a username and an email address. <a class="inline-link" href="/fleet/agents">Fleet Agents</a> (your AI coding agents on your phone) is free for one computer, with a Pro plan for more. Fleet is a beta run by Profullstack, Inc.</p>${signupActions}</section>
+  ${agentsPricing()}
   <section class="section" aria-labelledby="included-title"><div class="section-heading"><div><div class="eyebrow">INCLUDED</div><h2 id="included-title">Everything Fleet does.</h2></div><p>There is one plan, and this is all of it.</p></div><div class="principle-grid"><article><span class="card-index">LIVE STATS</span><h3>Every ${L.intervalSeconds} seconds.</h3><p>Memory, disk on the root mount, load, uptime, CPU count, OS, kernel and the w3bs version. Online or offline at a glance.</p></article><article><span class="card-index">ACTIONS</span><h3>Three, if you allow them.</h3><p>Report now, update w3bs packages, restart the desktop layer. Only on machines that joined with actions allowed.</p></article><article><span class="card-index">TERMINAL AND SCREEN</span><h3>Your choice of surface.</h3><p><code>w3bs fleet ls</code>, <code>run</code> and <code>rm</code> from any computer you signed in with <code>w3bs login</code>. Optional screen sharing through a VNC server on the machine.</p></article></div></section>
   <section class="section" aria-labelledby="limits-title"><div class="section-heading"><div><div class="eyebrow">LIMITS</div><h2 id="limits-title">The numbers.</h2></div><p>These come straight from the code that runs Fleet. If one changes, this page changes with it.</p></div>${factTable(
     'Fleet limits',
@@ -721,7 +738,7 @@ function pricingPage() {
       ],
     ],
   )}</section>
-  <section class="section" aria-labelledby="promise-title"><div class="section-heading"><div><div class="eyebrow">WHAT WE DO NOT PROMISE</div><h2 id="promise-title">A beta, honestly.</h2></div><p>Read this before you rely on it.</p></div><div class="principle-grid"><article><span class="card-index">UPTIME</span><h3>No uptime guarantee.</h3><p>There is no SLA. Fleet can be down, change or lose data. Keep your own monitoring for anything that matters.</p></article><article><span class="card-index">WHAT IT SEES</span><h3>Only what machines report.</h3><p>Fleet shows what each agent sends. It does not check your servers from outside, so a machine that cannot reach w3bs.org just looks offline.</p></article><article><span class="card-index">PRICE</span><h3>Free today.</h3><p>No paid plan exists. Questions go to <a href="mailto:hello@w3bs.org">hello@w3bs.org</a>. See the <a href="/terms">terms</a> and <a href="/privacy">privacy</a> pages.</p></article></div></section>`;
+  <section class="section" aria-labelledby="promise-title"><div class="section-heading"><div><div class="eyebrow">WHAT WE DO NOT PROMISE</div><h2 id="promise-title">A beta, honestly.</h2></div><p>Read this before you rely on it.</p></div><div class="principle-grid"><article><span class="card-index">UPTIME</span><h3>No uptime guarantee.</h3><p>There is no SLA. Fleet can be down, change or lose data. Keep your own monitoring for anything that matters.</p></article><article><span class="card-index">WHAT IT SEES</span><h3>Only what machines report.</h3><p>Fleet shows what each agent sends. It does not check your servers from outside, so a machine that cannot reach w3bs.org just looks offline.</p></article><article><span class="card-index">PRICE</span><h3>Fleet is free.</h3><p>Machines, Run commands and screens cost nothing. Only Fleet Agents has a paid plan, Pro, and it never renews by itself. Questions go to <a href="mailto:hello@w3bs.org">hello@w3bs.org</a>. See the <a href="/terms">terms</a> and <a href="/privacy">privacy</a> pages.</p></article></div></section>`;
 }
 const legalHead = (eyebrow, title, intro) =>
   `<section class="page-head compact"><div class="eyebrow">${eyebrow}</div><h1>${title}</h1><p>${intro}</p></section><div class="draft-note"><strong>Plain-language beta version.</strong> Last updated ${UPDATED}. W3BS is a free beta. This page says what we actually do in plain words; a fuller version may replace it, and changes are posted here with a new date.</div>`;
@@ -1067,7 +1084,9 @@ export function pageShell({
   track = true,
   // The page's own absolute URL: rel=canonical and og:url.
   canonical = '',
+  // A page that is its own installable app (Fleet Agents) names its own manifest.
+  manifest = '/manifest.webmanifest',
 }) {
   const share = `<meta property="og:type" content="website"><meta property="og:site_name" content="W3BS"><meta property="og:title" content="${e(title)} — W3BS"><meta property="og:description" content="${e(description)}">${canonical ? `<meta property="og:url" content="${e(canonical)}">` : ''}<meta name="twitter:card" content="summary"><meta name="twitter:title" content="${e(title)} — W3BS"><meta name="twitter:description" content="${e(description)}">`;
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${e(title)} — W3BS</title><meta name="description" content="${e(description)}">${robots ? `<meta name="robots" content="${e(robots)}">` : ''}${canonical ? `<link rel="canonical" href="${e(canonical)}">` : ''}${share}<meta name="theme-color" content="#f6f4ed"><link rel="icon" type="image/svg+xml" href="/assets/mark.svg"><link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="/assets/style.css"><script type="module" src="/assets/app.js"></script><script type="module" data-webmcp src="https://cdn.jsdelivr.net/npm/@profullstack/webmcp@0/src/embed.js" data-mcp="/mcp" data-mcp-exclude="w3bs_publish,w3bs_revoke" data-search="/search?q={query}" data-search-description="Search W3BS Net: packages, prompts, Moshpit names and pages across the network." data-pages='{"packages":"/packages","prompts":"/prompts","browse":"/browse","specs":"/specs","search":"/search","desktop":"/desktop","training":"/training","developers":"/developers"}'></script>${scripts}${track ? tracker(trackerSite()) : ''}</head><body>${header(active)}<main id="main">${content}</main>${footer()}<div id="toast" class="toast" role="status" aria-live="polite" hidden></div></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${e(title)} — W3BS</title><meta name="description" content="${e(description)}">${robots ? `<meta name="robots" content="${e(robots)}">` : ''}${canonical ? `<link rel="canonical" href="${e(canonical)}">` : ''}${share}<meta name="theme-color" content="#f6f4ed"><link rel="icon" type="image/svg+xml" href="/assets/mark.svg"><link rel="manifest" href="${e(manifest)}"><link rel="stylesheet" href="/assets/style.css"><script type="module" src="/assets/app.js"></script><script type="module" data-webmcp src="https://cdn.jsdelivr.net/npm/@profullstack/webmcp@0/src/embed.js" data-mcp="/mcp" data-mcp-exclude="w3bs_publish,w3bs_revoke" data-search="/search?q={query}" data-search-description="Search W3BS Net: packages, prompts, Moshpit names and pages across the network." data-pages='{"packages":"/packages","prompts":"/prompts","browse":"/browse","specs":"/specs","search":"/search","desktop":"/desktop","training":"/training","developers":"/developers"}'></script>${scripts}${track ? tracker(trackerSite()) : ''}</head><body>${header(active)}<main id="main">${content}</main>${footer()}<div id="toast" class="toast" role="status" aria-live="polite" hidden></div></body></html>`;
 }

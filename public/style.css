@@ -3028,3 +3028,177 @@ footer.pfs-footer p {
 }
 
 .net-tabs{display:flex;gap:20px;flex-wrap:wrap;border-bottom:1px solid var(--line,#333);padding:18px 0}.net-tabs [aria-current=page]{font-weight:700;text-decoration:underline;text-underline-offset:8px}.net-dns-card{border-top:1px solid #424a3b;margin-top:28px;padding:24px 0}.net-dns-scroll{overflow-x:auto}.net-dns-table{border-collapse:collapse;width:100%;text-align:left;font-size:13px}.net-dns-table th,.net-dns-table td{padding:12px 8px;border-bottom:1px solid #424a3b;overflow-wrap:anywhere}.net-dns-table td:nth-child(2){min-width:140px;max-width:420px}.net-dns-form{display:grid;grid-template-columns:110px minmax(150px,1fr) 120px 120px;align-items:end;gap:12px;margin-top:24px}.net-dns-form label{display:grid;gap:8px;font-size:12px}.net-dns-form input,.net-dns-form select{min-width:0;width:100%;padding:12px;font:inherit;background:transparent;color:inherit;border:1px solid #606952}.net-dns-form button{grid-column:1/-1;justify-self:start}.net-dns-form [hidden]{display:none}.net-block pre{max-width:100%;overflow-x:auto}@media(max-width:680px){.net-dns-form{grid-template-columns:1fr}.net-dns-table{font-size:12px}.net-dns-table th,.net-dns-table td{padding:10px 6px}}
+
+/* Fleet Agents (/fleet/agents, /fleet/agents/<id>, /fleet/s/<token>): phone first. */
+.agents-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-top: 14px;
+}
+.agents-groups {
+  display: grid;
+  gap: 22px;
+  margin: 8px 0 28px;
+}
+.agents-group-title {
+  margin: 0 0 10px;
+  font-size: 15px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.agents-group {
+  display: grid;
+  gap: 12px;
+}
+@supports (grid-template-rows: subgrid) {
+  @media (min-width: 900px) {
+    .agents-group {
+      grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+    }
+    .agents-group-title {
+      grid-column: 1 / -1;
+    }
+  }
+}
+.agents-card {
+  grid-template-columns: minmax(0, 1fr);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper, #fff);
+  padding: 14px 16px;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.agents-needs_input .agents-card {
+  border-color: var(--orange);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--orange) 22%, transparent);
+}
+.agents-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.agents-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.agents-meta,
+.agents-summary {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.agents-card-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.agents-pill-needs_input {
+  background: #fde7d6;
+  border-color: var(--orange);
+}
+.agents-pill-working {
+  background: #e3efe6;
+}
+.agents-pill-failed,
+.agents-pill-lost {
+  background: #f3e1e1;
+}
+.agents-card > *,
+.agents-prompt > * {
+  min-width: 0;
+}
+.agents-prompt,
+.session-prompt {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 12px;
+  border-radius: 8px;
+  background: #fff8f1;
+  border: 1px solid #f2d4bb;
+}
+.agents-question {
+  margin: 0;
+  font-weight: 600;
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+.agents-detail {
+  margin: 0;
+  max-height: 9em;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 13px;
+}
+.agents-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.agents-choices .button {
+  min-height: 48px;
+  flex: 1 1 140px;
+  justify-content: center;
+}
+.agents-typed,
+.session-type {
+  display: flex;
+  gap: 8px;
+}
+.agents-typed input,
+.session-type input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  font-size: 16px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.session-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 14px 0 10px;
+}
+.session-bar h1 {
+  margin: 0;
+  font-size: 22px;
+  overflow-wrap: anywhere;
+}
+.session-term-wrap {
+  background: #111;
+  border-radius: 8px;
+  padding: 4px;
+  overflow-x: auto;
+}
+.session-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.session-keys > button {
+  min-width: 48px;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper, #fff);
+  font: inherit;
+}
+.session-type {
+  flex: 1 1 100%;
+}
+.session-share {
+  margin: 16px 0 28px;
+}
+.agents-plan .actions {
+  margin-top: 12px;
+}

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { W3bsError, parseUri, validateManifest, verifyManifest, compareVersions } from './core.mjs';
 import { ACCOUNT_SCHEMA, createAccounts } from './accounts.mjs';
 import { FLEET_SCHEMA, createFleet } from './fleet.mjs';
+import { AGENTS_SCHEMA, createFleetAgents } from './fleet-agents.mjs';
 import { ABTEST_SCHEMA, createAbTest } from './abtest.mjs';
 import { TASKS_SCHEMA, createTasks } from './tasks.mjs';
 import { SOCIAL_SCHEMA, createSocial } from './social.mjs';
@@ -42,6 +43,7 @@ async function openSqlite(path) {
   db.exec(SCHEMA.sqlite);
   db.exec(ACCOUNT_SCHEMA.sqlite);
   db.exec(FLEET_SCHEMA.sqlite);
+  db.exec(AGENTS_SCHEMA.sqlite);
   db.exec(ABTEST_SCHEMA.sqlite);
   db.exec(TASKS_SCHEMA.sqlite);
   db.exec(SOCIAL_SCHEMA.sqlite);
@@ -98,6 +100,7 @@ async function openPostgres(connectionString) {
   await pool.query(SCHEMA.postgres);
   await pool.query(ACCOUNT_SCHEMA.postgres);
   await pool.query(FLEET_SCHEMA.postgres);
+  await pool.query(AGENTS_SCHEMA.postgres);
   await pool.query(ABTEST_SCHEMA.postgres);
   await pool.query(TASKS_SCHEMA.postgres);
   await pool.query(SOCIAL_SCHEMA.postgres);
@@ -423,6 +426,7 @@ export async function openStore({
     latestScan,
     accounts,
     fleet: createFleet(db, { events }),
+    agents: createFleetAgents(db),
     abtest: createAbTest(db),
     // Published OpenTasks and OpenWorkflows; their documents carry the site's origin.
     tasksFor: (origin) => createTasks(db, { origin }),

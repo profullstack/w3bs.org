@@ -426,6 +426,48 @@ pub fn human(r: &OperationResult) {
             println!("Deleted {}.", s(&r.data["slug"]));
             return;
         }
+        "fleet.session" => {
+            let d = &r.data;
+            let files = d["files_changed"].as_i64().map(|n| format!(", {n} file{} changed", if n == 1 { "" } else { "s" })).unwrap_or_default();
+            eprintln!("w3bs: {} exited {}{}{}", s(&d["command"]), d["exit_code"], files, d["url"].as_str().map(|u| format!(" ({u})")).unwrap_or_default());
+            return;
+        }
+        "fleet.claude" => {
+            let d = &r.data;
+            if d["hooks"] == true {
+                println!("Claude Code hooks: on ({})", s(&d["settings"]));
+                if d["away"] == true {
+                    println!("Permission requests go to your phone first; after {}s with no answer Claude asks in the terminal.", d["wait"]);
+                    println!("At the keyboard? w3bs fleet claude here   (notifications only)");
+                } else {
+                    println!("Questions stay in the terminal; your phone is notified when Claude waits or finishes.");
+                    println!("Leaving? w3bs fleet claude away");
+                }
+                println!("Answer on {}/fleet/agents (turn notifications on there once).", s(&d["origin"]));
+            } else {
+                println!("Claude Code hooks: off. Turn on with: w3bs fleet claude on");
+            }
+            return;
+        }
+        "fleet.sessions" => {
+            let list = r.data["sessions"].as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                println!("No agent sessions. Start one: w3bs fleet run claude");
+                return;
+            }
+            for x in &list {
+                println!("{}  {:<12} {}  ({})", s(&x["id"]), s(&x["status"]), s(&x["title"]), s(&x["device"]));
+                if let Some(p) = x["prompts"].as_array().and_then(|a| a.iter().find(|p| p["status"] == "open")) {
+                    let choices: Vec<String> = p["choices"].as_array().map(|c| c.iter().map(|c| format!("{}={}", s(&c["key"]), s(&c["label"]))).collect()).unwrap_or_default();
+                    println!("    asks: {}{}", s(&p["question"]), if choices.is_empty() { String::new() } else { format!("  [{}]", choices.join(", ")) });
+                }
+            }
+            return;
+        }
+        "fleet.answer" => {
+            println!("Answered \"{}\": {}", s(&r.data["question"]), s(&r.data["answer"]));
+            return;
+        }
         "fleet.ls" => {
             let list = r.data["machines"].as_array().cloned().unwrap_or_default();
             if list.is_empty() {
