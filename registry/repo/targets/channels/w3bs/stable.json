@@ -98,6 +98,10 @@
     {
       "version": "0.1.24",
       "manifest": "manifests/w3bs/0.1.24.json"
+    },
+    {
+      "version": "0.1.25",
+      "manifest": "manifests/w3bs/0.1.25.json"
     }
   ],
   "revoked": []
