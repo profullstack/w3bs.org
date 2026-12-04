@@ -35,7 +35,9 @@ const tables = () => `
   CREATE TABLE IF NOT EXISTS fleet_runs (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, command TEXT NOT NULL, timeout_s INTEGER NOT NULL, targets TEXT NOT NULL, via TEXT NOT NULL, created_at TEXT NOT NULL);
   CREATE INDEX IF NOT EXISTS fleet_runs_user ON fleet_runs(user_id, created_at);
   CREATE TABLE IF NOT EXISTS fleet_run_results (run_id TEXT NOT NULL REFERENCES fleet_runs(id) ON DELETE CASCADE, machine_id TEXT NOT NULL, machine_name TEXT NOT NULL, action_id TEXT, status TEXT NOT NULL, reason TEXT NOT NULL, exit_code INTEGER, stdout TEXT NOT NULL, stderr TEXT NOT NULL, created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT, PRIMARY KEY(run_id, machine_id));
-  CREATE INDEX IF NOT EXISTS fleet_run_results_action ON fleet_run_results(action_id);`;
+  CREATE INDEX IF NOT EXISTS fleet_run_results_action ON fleet_run_results(action_id);
+  CREATE TABLE IF NOT EXISTS fleet_clean_reports (id TEXT PRIMARY KEY, machine_id TEXT NOT NULL REFERENCES fleet_machines(id) ON DELETE CASCADE, user_id TEXT NOT NULL, run_id TEXT NOT NULL, kind TEXT NOT NULL, document TEXT NOT NULL, created_at TEXT NOT NULL);
+  CREATE INDEX IF NOT EXISTS fleet_clean_reports_machine ON fleet_clean_reports(machine_id, created_at);`;
 export const FLEET_SCHEMA = { sqlite: tables(), postgres: tables() };
 
 export const ACTIONS = {
@@ -79,6 +81,12 @@ export const PERMISSIONS = {
       'Run shell commands you send from Fleet, as the agent user (root if the agent runs as root). The machine must also opt in locally: w3bs fleet allow-exec on.',
     available: true,
   },
+  'disk.clean': {
+    label: 'Clean the disk',
+    description:
+      'Run the DiskPush cleaner: a read-only report of what fills the disk, and freeing only the items it marks safe (caches, old build output, rotated logs, unused images). Databases, backups, volumes and containers are only ever reported. Installs diskpush with w3bs if it is missing. The machine must also accept remote tasks locally (w3bs fleet allow-exec on).',
+    available: true,
+  },
   'terminal.shell': {
     label: 'Terminal shell (HQTerm)',
     description: 'Run a scoped terminal task as the machine agent user.',
@@ -110,11 +118,25 @@ const ACTION_PERMISSION = {
   update: 'system.update',
   'restart-desktop': 'desktop.restart',
   exec: 'terminal.exec',
+  'clean-report': 'disk.clean',
+  'clean-apply': 'disk.clean',
+};
+// What a run sends: a shell command, or one of the two DiskPush cleaner tasks.
+export const RUN_KINDS = {
+  exec: 'terminal.exec',
+  'clean-report': 'disk.clean',
+  'clean-apply': 'disk.clean',
 };
 // What the old "allow actions" opt-in covers, and nothing more: never Run commands.
 const LEGACY_ACTION_PERMISSIONS = ['system.refresh', 'system.update', 'desktop.restart'];
 // Labels for the history list: the actions above plus what the relay logs.
-export const HISTORY = { ...ACTIONS, exec: 'Command', screen: 'Screen session' };
+export const HISTORY = {
+  ...ACTIONS,
+  exec: 'Command',
+  'clean-report': 'Disk report',
+  'clean-apply': 'Disk clean',
+  screen: 'Screen session',
+};
 export const SCREEN_MODES = ['view', 'control'];
 // The limits /pricing states; change them here and the page follows.
 export const FLEET_LIMITS = {
@@ -135,6 +157,11 @@ export const FLEET_LIMITS = {
   execQueueMinutes: 15, // a command not picked up by then is dropped, never run late
   runsPerMinute: 10, // per account
   runsKept: 100, // newest runs per account keep their output; older ones keep the audit line
+  streamKB: 512, // live output kept in memory per machine per run, for late viewers
+  cleanTimeoutSeconds: 1800, // a disk report or clean may take this long
+  cleanReportMinutes: 60, // a clean applies the safe items of a report at most this old
+  cleanReportKB: 192, // the largest stored report
+  cleanReportsKept: 10, // per machine
 };
 const INTERVAL = FLEET_LIMITS.intervalSeconds;
 const ONLINE_WITHIN = FLEET_LIMITS.offlineAfterSeconds * 1000;
@@ -205,6 +232,9 @@ function cleanInfo(info) {
     // The agent's local opt-in for Run commands (`w3bs fleet allow-exec on`). Old agents
     // do not report it, which reads as not opted in.
     exec: source.exec === true ? true : undefined,
+    // w3bs 0.1.26+: the agent streams output live and runs the DiskPush cleaner.
+    stream: source.stream === true ? true : undefined,
+    clean: source.clean === true ? true : undefined,
     screen:
       source.screen && SCREEN_MODES.includes(source.screen.mode)
         ? {
@@ -217,6 +247,11 @@ function cleanInfo(info) {
 }
 
 export function createFleet(db, { events } = {}) {
+  const listeners = new Set(); // live output relay: queued work, finished results
+  const cancelled = new Set(); // running action ids the owner cancelled
+  const queuedFor = (machineId) => {
+    for (const fn of listeners) fn({ type: 'queued', machine_id: machineId });
+  };
   const machineRow = (row, actions = [], permissions = {}) => ({
     id: row.id,
     name: row.name,
@@ -261,18 +296,20 @@ export function createFleet(db, { events } = {}) {
   });
   async function expireActions() {
     const at = nowIso();
+    // Disk cleans may run longer than other actions.
+    const cleanLate = later(-(FLEET_LIMITS.cleanTimeoutSeconds + 300) * 1000);
     await db.run(
-      "UPDATE fleet_actions SET status = 'failed', output = 'No result from the machine in 20 minutes.', finished_at = ? WHERE status = 'running' AND started_at < ?",
-      [at, later(-ACTION_TIMEOUT)],
+      "UPDATE fleet_actions SET status = 'failed', output = 'No result from the machine in time.', finished_at = ? WHERE status = 'running' AND ((action NOT IN ('clean-report', 'clean-apply') AND started_at < ?) OR started_at < ?)",
+      [at, later(-ACTION_TIMEOUT), cleanLate],
     );
     await db.run(
-      "UPDATE fleet_run_results SET status = 'failed', reason = 'No result from the machine in 20 minutes.', finished_at = ? WHERE status = 'running' AND started_at < ?",
-      [at, later(-ACTION_TIMEOUT)],
+      "UPDATE fleet_run_results SET status = 'failed', reason = 'No result from the machine in time.', finished_at = ? WHERE status = 'running' AND ((action_id NOT IN (SELECT id FROM fleet_actions WHERE action IN ('clean-report', 'clean-apply')) AND started_at < ?) OR started_at < ?)",
+      [at, later(-ACTION_TIMEOUT), cleanLate],
     );
     // A command nobody picked up in time is dropped, so an offline box never runs it late.
     const late = later(-EXEC_QUEUE);
     await db.run(
-      "UPDATE fleet_actions SET status = 'failed', output = ?, finished_at = ? WHERE action = 'exec' AND status = 'queued' AND created_at < ?",
+      "UPDATE fleet_actions SET status = 'failed', output = ?, finished_at = ? WHERE action IN ('exec', 'clean-report', 'clean-apply') AND status = 'queued' AND created_at < ?",
       [`Not picked up within ${FLEET_LIMITS.execQueueMinutes} minutes; dropped.`, at, late],
     );
     await db.run(
@@ -397,7 +434,7 @@ export function createFleet(db, { events } = {}) {
           );
           continue;
         }
-        if (action.action === 'exec') {
+        if (Object.hasOwn(RUN_KINDS, action.action)) {
           const run = await tx.get(
             'SELECT r.command, r.timeout_s FROM fleet_run_results x JOIN fleet_runs r ON r.id = x.run_id WHERE x.action_id = ?',
             [action.id],
@@ -414,6 +451,8 @@ export function createFleet(db, { events } = {}) {
             [nowIso(), action.id],
           );
           Object.assign(action, { command: run.command, timeout: Number(run.timeout_s) });
+          if (action.action === 'clean-apply')
+            action.ids = run.command.split('--ids ')[1]?.split(' ')[0]?.split(',') ?? [];
         }
         await tx.run("UPDATE fleet_actions SET status = 'running', started_at = ? WHERE id = ?", [
           nowIso(),
@@ -427,7 +466,11 @@ export function createFleet(db, { events } = {}) {
     await events?.firstReport(machine.user_id);
     return reply;
   }
-  async function actionResult(key, id, { status, output, exit_code, stdout, stderr, reason }) {
+  async function actionResult(
+    key,
+    id,
+    { status, output, exit_code, stdout, stderr, reason, report },
+  ) {
     const machine = await agentMachine(key);
     if (!machine) throw fail('UNKNOWN_MACHINE', 'This machine is not in a fleet.', 401);
     const finished = status === 'done' ? 'done' : 'failed';
@@ -438,12 +481,51 @@ export function createFleet(db, { events } = {}) {
     // An exec result may leave out the combined output; history shows the tail of both.
     const combined =
       output ?? [out, err].filter(Boolean).join(out && !out.endsWith('\n') && err ? '\n' : '');
+    let done = null;
     await db.transaction(async (tx) => {
       const action = await tx.get(
-        "SELECT id FROM fleet_actions WHERE id = ? AND machine_id = ? AND status = 'running'",
+        "SELECT id, action, user_id FROM fleet_actions WHERE id = ? AND machine_id = ? AND status = 'running'",
         [String(id), machine.id],
       );
       if (!action) return;
+      const runResult = await tx.get(
+        'SELECT run_id, started_at FROM fleet_run_results WHERE action_id = ? AND machine_id = ?',
+        [action.id, machine.id],
+      );
+      done = {
+        run_id: runResult?.run_id ?? null,
+        machine_id: machine.id,
+        machine_name: machine.name,
+        status: finished,
+        exit_code: exit,
+        reason: reason ? String(reason).slice(0, 2000) : '',
+        duration_ms: runResult?.started_at
+          ? Date.parse(at) - Date.parse(runResult.started_at)
+          : null,
+      };
+      // The DiskPush cleaner's report (or what a clean freed), kept per machine.
+      if (
+        ['clean-report', 'clean-apply'].includes(action.action) &&
+        report &&
+        typeof report === 'object'
+      ) {
+        const document = JSON.stringify(report);
+        if (document.length <= FLEET_LIMITS.cleanReportKB * 1024) {
+          await tx.run('INSERT INTO fleet_clean_reports VALUES (?, ?, ?, ?, ?, ?, ?)', [
+            `cr_${random(9)}`,
+            machine.id,
+            action.user_id,
+            runResult?.run_id ?? '',
+            action.action === 'clean-report' ? 'report' : 'apply',
+            document,
+            at,
+          ]);
+          await tx.run(
+            `DELETE FROM fleet_clean_reports WHERE machine_id = ? AND id NOT IN (SELECT id FROM fleet_clean_reports WHERE machine_id = ? ORDER BY created_at DESC LIMIT ${FLEET_LIMITS.cleanReportsKept})`,
+            [machine.id, machine.id],
+          );
+        }
+      }
       await tx.run(
         'UPDATE fleet_actions SET status = ?, output = ?, finished_at = ? WHERE id = ?',
         [finished, capTail(combined, FLEET_LIMITS.actionOutputKB * 1024), at, action.id],
@@ -464,7 +546,104 @@ export function createFleet(db, { events } = {}) {
         ],
       );
     });
+    if (done) for (const fn of listeners) fn({ type: 'result', ...done });
     return { ok: true };
+  }
+  // Live output: the running action this machine may stream for, with its run.
+  async function streamTarget(key, id) {
+    const machine = await agentMachine(key);
+    if (!machine) throw fail('UNKNOWN_MACHINE', 'This machine is not in a fleet.', 401);
+    const row = await db.get(
+      "SELECT a.id, a.user_id, r.run_id FROM fleet_actions a JOIN fleet_run_results r ON r.action_id = a.id WHERE a.id = ? AND a.machine_id = ? AND a.status = 'running'",
+      [String(id), machine.id],
+    );
+    if (!row) return null;
+    return {
+      action_id: row.id,
+      run_id: row.run_id,
+      user_id: row.user_id,
+      machine_id: machine.id,
+      machine_name: machine.name,
+    };
+  }
+  // Cancel: queued work is dropped now; running work is killed by the agent, which learns
+  // of it from the answer to its next output post.
+  async function cancelRun(userId, id) {
+    const run = await db.get('SELECT id FROM fleet_runs WHERE id = ? AND user_id = ?', [
+      String(id),
+      userId,
+    ]);
+    if (!run) throw fail('NOT_FOUND', 'No such run in your fleet.', 404);
+    const at = nowIso();
+    const queued = await db.all(
+      "SELECT action_id, machine_id FROM fleet_run_results WHERE run_id = ? AND status = 'queued'",
+      [run.id],
+    );
+    for (const q of queued) {
+      await db.run(
+        "UPDATE fleet_actions SET status = 'failed', output = 'Cancelled before it started.', finished_at = ? WHERE id = ? AND status = 'queued'",
+        [at, q.action_id],
+      );
+      await db.run(
+        "UPDATE fleet_run_results SET status = 'failed', reason = 'Cancelled before it started.', finished_at = ? WHERE run_id = ? AND machine_id = ? AND status = 'queued'",
+        [at, run.id, q.machine_id],
+      );
+      for (const fn of listeners)
+        fn({
+          type: 'result',
+          run_id: run.id,
+          machine_id: q.machine_id,
+          status: 'failed',
+          exit_code: null,
+          reason: 'Cancelled before it started.',
+          duration_ms: 0,
+        });
+    }
+    const running = await db.all(
+      "SELECT action_id FROM fleet_run_results WHERE run_id = ? AND status = 'running'",
+      [run.id],
+    );
+    for (const r of running) cancelled.add(r.action_id);
+    return { id: run.id, cancelled_queued: queued.length, cancelling_running: running.length };
+  }
+  // The machine's disk as it last reported, its latest cleaner report and clean.
+  async function cleanState(userId, id) {
+    const machine = await owned(userId, id);
+    const rows = await db.all(
+      'SELECT kind, run_id, document, created_at FROM fleet_clean_reports WHERE machine_id = ? ORDER BY created_at DESC LIMIT 10',
+      [machine.id],
+    );
+    const pick = (kind) => {
+      const row = rows.find((r) => r.kind === kind);
+      return row
+        ? { run_id: row.run_id, created_at: row.created_at, ...JSON.parse(row.document) }
+        : null;
+    };
+    const grants = await permissionMap(machine);
+    const info = JSON.parse(machine.info);
+    return {
+      machine_id: machine.id,
+      name: machine.name,
+      disk: info.disk ?? null,
+      allowed: Boolean(grants['disk.clean']),
+      supported: info.clean === true,
+      report: pick('report'),
+      applied: pick('apply'),
+    };
+  }
+  // Clean: the safe, eligible items of the machine's latest report (an hour old at most).
+  async function safeIds(userId, id) {
+    const state = await cleanState(userId, id);
+    if (
+      !state.report ||
+      Date.now() - Date.parse(state.report.created_at) > FLEET_LIMITS.cleanReportMinutes * 60_000
+    )
+      throw fail('REPORT_NEEDED', 'Make a disk report first (it is used for an hour).', 409);
+    const ids = (state.report.items ?? [])
+      .filter((item) => item.safety === 'safe' && item.eligible === true)
+      .map((item) => String(item.id));
+    if (!ids.length) throw fail('NOTHING_TO_CLEAN', 'The report found nothing safe to free.', 409);
+    return ids;
   }
   async function leave(key) {
     const machine = await agentMachine(key);
@@ -542,6 +721,7 @@ export function createFleet(db, { events } = {}) {
       action,
       nowIso(),
     ]);
+    queuedFor(machine.id);
     await db.run(
       `DELETE FROM fleet_actions WHERE machine_id = ? AND id NOT IN (SELECT id FROM fleet_actions WHERE machine_id = ? ORDER BY created_at DESC LIMIT ${HISTORY_KEPT})`,
       [machine.id, machine.id],
@@ -579,6 +759,12 @@ export function createFleet(db, { events } = {}) {
         'This machine has not opted in to Run commands. On the machine, run: w3bs fleet allow-exec on (needs w3bs 0.1.24 or later), then grant it here.',
         409,
       );
+    if (enabled && permission === 'disk.clean' && JSON.parse(machine.info).clean !== true)
+      throw fail(
+        'CLEAN_NOT_SUPPORTED',
+        'This machine cannot run the disk cleaner yet. On the machine: w3bs update (0.1.26 or later) and w3bs fleet allow-exec on, then grant it here.',
+        409,
+      );
     await db.run(
       'INSERT INTO fleet_machine_permissions VALUES (?, ?, ?, ?, ?) ON CONFLICT(machine_id, permission) DO UPDATE SET enabled = excluded.enabled, updated_by = excluded.updated_by, updated_at = excluded.updated_at',
       [machine.id, permission, enabled ? 1 : 0, userId, nowIso()],
@@ -606,8 +792,24 @@ export function createFleet(db, { events } = {}) {
       );
     return timeout;
   }
-  async function createRun(userId, { command, timeoutSec, machineIds, via = 'api' } = {}) {
-    const timeout = checkCommand(command, timeoutSec);
+  async function createRun(
+    userId,
+    { command, timeoutSec, machineIds, via = 'api', kind = 'exec', ids } = {},
+  ) {
+    if (!Object.hasOwn(RUN_KINDS, kind)) throw fail('INVALID_KIND', 'Unknown run kind.');
+    if (kind === 'clean-report') command = 'diskpush clean report --json';
+    if (kind === 'clean-apply') {
+      if (
+        !Array.isArray(ids) ||
+        !ids.length ||
+        ids.some((i) => !/^[A-Za-z0-9:._/@+-]{1,200}$/.test(i))
+      )
+        throw fail('NOTHING_TO_CLEAN', 'No safe items to clean.');
+      command = `diskpush clean run --apply --ids ${ids.join(',')} --json`;
+    }
+    const timeout =
+      kind === 'exec' ? checkCommand(command, timeoutSec) : FLEET_LIMITS.cleanTimeoutSeconds;
+    const permission = RUN_KINDS[kind];
     if (machineIds !== 'all' && !(Array.isArray(machineIds) && machineIds.length))
       throw fail('INVALID_TARGETS', 'Send machineIds: an array of machine ids, or "all".');
     if (Array.isArray(machineIds) && machineIds.length > MAX_MACHINES)
@@ -663,12 +865,18 @@ export function createFleet(db, { events } = {}) {
         if (!machine) {
           // Never confirms whether the id exists in someone else's fleet.
           Object.assign(result, { code: 'NOT_FOUND', reason: 'No such machine in your fleet.' });
-        } else if (!(await permissionMap(machine, tx))['terminal.exec']) {
+        } else if (!(await permissionMap(machine, tx))[permission]) {
           Object.assign(result, {
             code: 'ACTIONS_OFF',
-            reason: `The “${PERMISSIONS['terminal.exec'].label}” permission is off for this machine.`,
+            reason: `The “${PERMISSIONS[permission].label}” permission is off for this machine.`,
           });
-        } else if (JSON.parse(machine.info).exec !== true) {
+        } else if (kind !== 'exec' && JSON.parse(machine.info).clean !== true) {
+          Object.assign(result, {
+            code: 'CLEAN_NOT_SUPPORTED',
+            reason:
+              'This machine’s agent cannot run the disk cleaner: update it (w3bs update) and let it accept tasks (w3bs fleet allow-exec on).',
+          });
+        } else if (kind === 'exec' && JSON.parse(machine.info).exec !== true) {
           Object.assign(result, {
             code: 'EXEC_NOT_ALLOWED_LOCALLY',
             reason:
@@ -688,8 +896,8 @@ export function createFleet(db, { events } = {}) {
             result.action_id = `a_${random(9)}`;
             result.status = 'queued';
             await tx.run(
-              "INSERT INTO fleet_actions VALUES (?, ?, ?, 'exec', 'queued', '', ?, NULL, NULL)",
-              [result.action_id, machine.id, userId, run.created_at],
+              "INSERT INTO fleet_actions VALUES (?, ?, ?, ?, 'queued', '', ?, NULL, NULL)",
+              [result.action_id, machine.id, userId, kind, run.created_at],
             );
             await tx.run(
               `DELETE FROM fleet_actions WHERE machine_id = ? AND id NOT IN (SELECT id FROM fleet_actions WHERE machine_id = ? ORDER BY created_at DESC LIMIT ${HISTORY_KEPT})`,
@@ -711,6 +919,7 @@ export function createFleet(db, { events } = {}) {
           ],
         );
         results.push(result);
+        if (result.status === 'queued') queuedFor(machineId);
       }
       // Older runs keep their audit line (who, when, command, targets, statuses) but drop
       // their output.
@@ -721,6 +930,7 @@ export function createFleet(db, { events } = {}) {
     });
     return {
       ...run,
+      kind,
       queued: results.filter((r) => r.status === 'queued').length,
       skipped: results.filter((r) => r.status === 'skipped').length,
       results,
@@ -964,6 +1174,25 @@ export function createFleet(db, { events } = {}) {
     };
   }
   return {
+    streamTarget,
+    cancelRun,
+    isCancelled: (actionId) => cancelled.has(actionId),
+    forgetCancel: (actionId) => cancelled.delete(actionId),
+    cleanState,
+    safeIds,
+    hasQueued: async (machineId) =>
+      Number(
+        (
+          await db.get(
+            "SELECT COUNT(*) AS n FROM fleet_actions WHERE machine_id = ? AND status = 'queued'",
+            [machineId],
+          )
+        ).n,
+      ) > 0,
+    on: (fn) => {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
     createToken,
     join,
     heartbeat,

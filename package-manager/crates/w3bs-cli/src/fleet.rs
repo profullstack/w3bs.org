@@ -266,8 +266,12 @@ pub fn collect_info(screen: Option<&Screen>, exec: bool) -> Value {
     if let Some(s) = screen {
         m.insert("screen".into(), screen::info(s));
     }
+    // This agent streams output live and can run the DiskPush cleaner (w3bs 0.1.26+); both
+    // remote tasks ride on the same local opt-in as Run commands.
+    m.insert("stream".into(), true.into());
     if exec {
         m.insert("exec".into(), true.into());
+        m.insert("clean".into(), true.into());
     }
     Value::Object(m)
 }
@@ -410,6 +414,8 @@ pub struct Captured {
     pub stdout: String,
     pub stderr: String,
     pub timed_out: bool,
+    /// The owner cancelled it (Fleet run cancel) and it was killed.
+    pub cancelled: bool,
 }
 
 /// The result posted back for an `exec` action: status, exit code, stdout, stderr (each the
@@ -421,7 +427,9 @@ where
     match plan_exec(allow_exec, command, timeout) {
         Plan::Run { program, args, timeout } => {
             let c = runner(&program, &args, timeout);
-            let reason = if c.timed_out {
+            let reason = if c.cancelled {
+                "cancelled by the owner".to_owned()
+            } else if c.timed_out {
                 format!("timed out after {}s; killed", timeout.as_secs())
             } else if c.exit_code.is_none() {
                 c.stderr.clone()
@@ -482,7 +490,23 @@ impl TailBuf {
 /// stderr separately. On timeout the whole group is killed, so `sh -c` children go too.
 /// A command that exits but leaves a background process holding its output is not waited
 /// for beyond a short grace period.
+#[cfg(test)]
 pub fn run_capture(program: &str, args: &[String], timeout: Duration, limit: usize) -> Captured {
+    run_capture_with(program, args, timeout, [limit, limit], None)
+}
+
+/// Where live output goes while a command runs, and the owner's cancel switch.
+#[derive(Clone)]
+pub struct Sink {
+    pub tx: tokio::sync::mpsc::UnboundedSender<(bool, Vec<u8>)>,
+    pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Also stream stdout (the cleaner prints its JSON there, which is not worth streaming).
+    pub stdout: bool,
+}
+
+/// `run_capture`, keeping `limits` = [stdout, stderr] bytes, copying each chunk to `sink` as
+/// it arrives and killing the process group when the sink's cancel switch flips.
+pub fn run_capture_with(program: &str, args: &[String], timeout: Duration, limits: [usize; 2], sink: Option<Sink>) -> Captured {
     use std::process::{Command, Stdio};
     use std::sync::{Arc, Mutex, mpsc};
     let mut cmd = Command::new(program);
@@ -499,16 +523,20 @@ pub fn run_capture(program: &str, args: &[String], timeout: Duration, limit: usi
     let (tx, rx) = mpsc::channel::<()>();
     let mut bufs = Vec::new();
     let pipes: [Box<dyn Read + Send>; 2] = [Box::new(child.stdout.take().expect("piped")), Box::new(child.stderr.take().expect("piped"))];
-    for mut pipe in pipes {
-        let buf = Arc::new(Mutex::new(TailBuf { buf: Vec::new(), limit, cut: false }));
+    for (i, mut pipe) in pipes.into_iter().enumerate() {
+        let buf = Arc::new(Mutex::new(TailBuf { buf: Vec::new(), limit: limits[i], cut: false }));
         bufs.push(buf.clone());
         let done = tx.clone();
+        let live = sink.clone().filter(|s| i == 1 || s.stdout);
         std::thread::spawn(move || {
             let mut chunk = [0u8; 8192];
             loop {
                 match pipe.read(&mut chunk) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
+                        if let Some(s) = &live {
+                            let _ = s.tx.send((i == 1, chunk[..n].to_vec()));
+                        }
                         if let Ok(mut b) = buf.lock() {
                             b.push(&chunk[..n]);
                         }
@@ -520,10 +548,13 @@ pub fn run_capture(program: &str, args: &[String], timeout: Duration, limit: usi
     }
     drop(tx);
     let deadline = std::time::Instant::now() + timeout;
+    let cancel = sink.as_ref().map(|s| s.cancel.clone());
+    let mut cancelled = false;
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break Some(s),
-            Ok(None) if std::time::Instant::now() >= deadline => {
+            Ok(None) if std::time::Instant::now() >= deadline || cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) => {
+                cancelled = std::time::Instant::now() < deadline;
                 // SAFETY: kill(2) with a negative pid signals the child's own process group,
                 // which process_group(0) created for it; no memory is involved.
                 #[cfg(unix)]
@@ -550,9 +581,13 @@ pub fn run_capture(program: &str, args: &[String], timeout: Duration, limit: usi
         if !stderr.is_empty() && !stderr.ends_with('\n') {
             stderr.push('\n');
         }
-        stderr.push_str(&format!("(timed out after {}s; killed)", timeout.as_secs()));
+        if cancelled {
+            stderr.push_str("(cancelled by the owner; killed)");
+        } else {
+            stderr.push_str(&format!("(timed out after {}s; killed)", timeout.as_secs()));
+        }
     }
-    Captured { exit_code, stdout, stderr, timed_out: status.is_none() }
+    Captured { exit_code, stdout, stderr, timed_out: status.is_none() && !cancelled, cancelled }
 }
 
 #[cfg(unix)]
@@ -562,6 +597,184 @@ fn exit_code_of(s: std::process::ExitStatus) -> Option<i32> {
 #[cfg(not(unix))]
 fn exit_code_of(s: std::process::ExitStatus) -> Option<i32> {
     s.code()
+}
+
+// ------------------------------------------------------------------ live output + disk clean
+
+/// The most live output one action streams (the server keeps the newest part for viewers).
+const STREAM_LIMIT: usize = 8 * 1024 * 1024;
+const CLEAN_TIMEOUT: Duration = Duration::from_secs(1800);
+const CLEAN_JSON_LIMIT: usize = 16 * 1024 * 1024;
+
+/// Posts what `rx` receives to /api/fleet/actions/<id>/output about every 300 ms (and an empty
+/// batch every few seconds, so a quiet command still hears a cancel), until `rx` closes.
+pub async fn pump_output(client: reqwest::Client, origin: String, key: String, id: String, mut rx: tokio::sync::mpsc::UnboundedReceiver<(bool, Vec<u8>)>, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    let url = format!("{origin}/api/fleet/actions/{id}/output");
+    let mut sent = 0usize;
+    let mut open = true;
+    let mut quiet = 0u32;
+    // Bytes held back until a UTF-8 character is complete, per stream.
+    let mut carry: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
+    while open {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut batch: Vec<(bool, Vec<u8>)> = Vec::new();
+        loop {
+            match rx.try_recv() {
+                Ok(c) => batch.push(c),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                    open = false;
+                    break;
+                }
+            }
+        }
+        let mut chunks = Vec::new();
+        for (err, bytes) in batch {
+            let i = usize::from(err);
+            carry[i].extend_from_slice(&bytes);
+            let cut = match std::str::from_utf8(&carry[i]) {
+                Ok(_) => carry[i].len(),
+                Err(e) if e.error_len().is_none() => e.valid_up_to(),
+                Err(_) => carry[i].len(),
+            };
+            let text = String::from_utf8_lossy(&carry[i][..cut]).into_owned();
+            carry[i].drain(..cut);
+            if text.is_empty() || sent >= STREAM_LIMIT {
+                continue;
+            }
+            sent += text.len();
+            chunks.push(json!({ "stream": if err { "stderr" } else { "stdout" }, "data": text }));
+            if sent >= STREAM_LIMIT {
+                chunks.push(json!({ "stream": "stderr", "data": "\n(w3bs: live output stopped at 8 MB; the run continues)\n" }));
+            }
+        }
+        if !open {
+            for (i, rest) in carry.iter().enumerate() {
+                if !rest.is_empty() {
+                    chunks.push(json!({ "stream": if i == 1 { "stderr" } else { "stdout" }, "data": String::from_utf8_lossy(rest) }));
+                }
+            }
+        }
+        quiet += 1;
+        if chunks.is_empty() && quiet < 10 && open {
+            continue;
+        }
+        quiet = 0;
+        if let Ok((200, v)) = call(&client, reqwest::Method::POST, &url, Some(&key), Some(&json!({ "chunks": chunks }))).await
+            && v["cancel"] == true
+        {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// The diskpush binary: on PATH, or where its installer puts it.
+fn find_diskpush() -> Option<String> {
+    if on_path("diskpush") {
+        return Some("diskpush".into());
+    }
+    home().map(|h| h.join(".local/bin/diskpush")).filter(|p| p.is_file()).map(|p| p.display().to_string())
+}
+
+/// What the page needs from a DiskPush report: the filesystems, every item with its safety
+/// class and reason, the totals and the plan. The full report (top directories, writers,
+/// growth) stays on the machine.
+pub fn compact_report(v: &Value) -> Value {
+    let items: Vec<Value> = v["items"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .take(500)
+                .map(|i| {
+                    json!({
+                        "id": i["id"], "title": i["title"], "path": i["path"], "category": i["category"],
+                        "bytes": i["bytes"], "upTo": i["upTo"], "safety": i["safety"], "eligible": i["eligible"],
+                        "why": i["why"], "suggested": i["suggested"],
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({
+        "target": v["target"], "at": v["at"], "filesystems": v["filesystems"], "items": items,
+        "totals": v["totals"], "plan": v["plan"],
+        "warnings": v["warnings"].as_array().map(|w| w.iter().take(20).cloned().collect::<Vec<_>>()).unwrap_or_default(),
+        "docker": v["docker"],
+    })
+}
+
+/// Run the cleaner for a `clean-report` or `clean-apply` action. `ids` (apply) are the
+/// server's pick of the latest report's safe items; diskpush re-checks every guard anyway.
+pub fn clean_result(allow: bool, kind: &str, ids: &[String], exe: &str, sink: Option<Sink>) -> Value {
+    let fail = |why: String| json!({ "status": "failed", "exit_code": null, "stdout": "", "stderr": "", "reason": why, "output": why });
+    if !allow {
+        return fail("Disk clean is not allowed on this machine. To allow remote tasks, run on the machine: w3bs fleet allow-exec on".into());
+    }
+    if kind == "clean-apply" && (ids.is_empty() || ids.iter().any(|i| i.is_empty() || i.starts_with('-') || i.contains(',') || i.len() > 200)) {
+        return fail("no valid item ids to clean".into());
+    }
+    let say = |text: &str| {
+        if let Some(s) = &sink {
+            let _ = s.tx.send((true, format!("w3bs: {text}\n").into_bytes()));
+        }
+    };
+    let dp = match find_diskpush() {
+        Some(p) => p,
+        None => {
+            say("diskpush is not installed; installing it with w3bs install diskpush.com/diskpush");
+            let c = run_capture_with(exe, &["install".into(), "diskpush.com/diskpush".into(), "--yes".into(), "--non-interactive".into()], Duration::from_secs(600), [EXEC_OUTPUT_LIMIT; 2], sink.clone().map(|s| Sink { stdout: true, ..s }));
+            match find_diskpush() {
+                Some(p) => p,
+                None => return fail(format!("could not install diskpush (exit {:?}): {}", c.exit_code, tail(&c.stderr, 2000))),
+            }
+        }
+    };
+    let mut args: Vec<String> = vec!["clean".into()];
+    if kind == "clean-report" {
+        args.extend(["report".into(), "--json".into()]);
+        say("diskpush clean report: reading the disk (this can take a few minutes on a big or busy machine)");
+    } else {
+        args.extend(["run".into(), "--apply".into(), "--ids".into(), ids.join(","), "--json".into()]);
+        say(&format!("diskpush clean run --apply: {} safe item(s)", ids.len()));
+    }
+    let c = run_capture_with(&dp, &args, CLEAN_TIMEOUT, [CLEAN_JSON_LIMIT, EXEC_OUTPUT_LIMIT], sink);
+    let parsed: Option<Value> = serde_json::from_str(c.stdout.trim()).ok();
+    let (report, summary) = match (&parsed, kind) {
+        (Some(v), "clean-report") => {
+            let r = compact_report(v);
+            let safe: Vec<&Value> = r["items"].as_array().map(|a| a.iter().filter(|i| i["safety"] == "safe" && i["eligible"] == true).collect()).unwrap_or_default();
+            let bytes: f64 = safe.iter().filter_map(|i| i["bytes"].as_f64()).sum();
+            let n = r["items"].as_array().map(Vec::len).unwrap_or(0);
+            let line = format!("{n} item(s) found; {} safe to free now, about {:.1} GB", safe.len(), bytes / 1e9);
+            (Some(r), line)
+        }
+        (Some(v), _) => {
+            let freed = v["freedBytes"].as_f64().unwrap_or(0.0);
+            (Some(json!({ "freedBytes": v["freedBytes"], "results": v["results"], "stopped": v["stopped"], "locked": v["locked"], "ids": ids })), format!("freed about {:.2} GB", freed / 1e9))
+        }
+        (None, _) => (None, String::new()),
+    };
+    let ok = c.exit_code == Some(0) && report.is_some();
+    let reason = if c.cancelled {
+        "cancelled by the owner".to_owned()
+    } else if c.timed_out {
+        format!("timed out after {}s; killed", CLEAN_TIMEOUT.as_secs())
+    } else if report.is_none() {
+        format!("diskpush gave no report (exit {:?})", c.exit_code)
+    } else {
+        String::new()
+    };
+    let mut v = json!({
+        "status": if ok { "done" } else { "failed" },
+        "exit_code": c.exit_code,
+        "stdout": summary,
+        "stderr": tail(&c.stderr, EXEC_OUTPUT_LIMIT),
+        "reason": reason,
+    });
+    if let Some(r) = report {
+        v["report"] = r;
+    }
+    v
 }
 
 // ------------------------------------------------------------------ systemd
@@ -772,17 +985,31 @@ pub async fn agent(config: Option<&Path>) -> Result<Value> {
                 for a in v["actions"].as_array().cloned().unwrap_or_default() {
                     let (Some(id), Some(action)) = (a["id"].as_str().map(str::to_owned), a["action"].as_str().map(str::to_owned)) else { continue };
                     eprintln!("w3bs fleet agent: action {action} ({id})");
-                    if action == "exec" {
-                        // Commands run beside the loop, so a long one does not stop the reports.
-                        // The local opt-in is read from fleet.json now, not from the server.
+                    if action == "exec" || action == "clean-report" || action == "clean-apply" {
+                        // Commands run beside the loop, so a long one does not stop the reports,
+                        // and stream their output live. The local opt-in is read from
+                        // fleet.json now, not from the server.
                         let allow = c.allow_exec;
                         let command = a["command"].as_str().unwrap_or_default().to_owned();
                         let timeout = a["timeout"].as_u64();
+                        let ids: Vec<String> = a["ids"].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default();
                         let (client, origin, key) = (client.clone(), c.origin.clone(), c.agent_key.clone());
+                        let exe = exe.clone();
                         tokio::spawn(async move {
-                            let result = tokio::task::spawn_blocking(move || exec_result(allow, &command, timeout, |p: &str, a: &[String], t| run_capture(p, a, t, EXEC_OUTPUT_LIMIT)))
-                                .await
-                                .unwrap_or_else(|_| json!({ "status": "failed", "reason": "the command runner crashed", "output": "the command runner crashed" }));
+                            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                            let pump = tokio::spawn(pump_output(client.clone(), origin.clone(), key.clone(), id.clone(), rx, cancel.clone()));
+                            let sink = Sink { tx, cancel, stdout: action == "exec" };
+                            let result = tokio::task::spawn_blocking(move || {
+                                if action == "exec" {
+                                    exec_result(allow, &command, timeout, |p: &str, a: &[String], t| run_capture_with(p, a, t, [EXEC_OUTPUT_LIMIT; 2], Some(sink.clone())))
+                                } else {
+                                    clean_result(allow, &action, &ids, &exe, Some(sink))
+                                }
+                            })
+                            .await
+                            .unwrap_or_else(|_| json!({ "status": "failed", "reason": "the command runner crashed", "output": "the command runner crashed" }));
+                            let _ = pump.await;
                             if let Err(e) = call(&client, reqwest::Method::POST, &format!("{origin}/api/fleet/actions/{id}/result"), Some(&key), Some(&result)).await {
                                 eprintln!("w3bs fleet agent: could not report action {id}: {}", e.message);
                             }
@@ -803,7 +1030,7 @@ pub async fn agent(config: Option<&Path>) -> Result<Value> {
                 if refresh {
                     continue;
                 }
-                tokio::time::sleep(Duration::from_secs(interval)).await;
+                wait_for_work(&client, &c.origin, &c.agent_key, interval).await;
             }
             Ok((401, _)) => {
                 eprintln!("This machine was removed from the fleet; run w3bs fleet join again");
@@ -818,6 +1045,27 @@ pub async fn agent(config: Option<&Path>) -> Result<Value> {
                 eprintln!("w3bs fleet agent: {}", e.message);
                 tokio::time::sleep(Duration::from_secs(backoff)).await;
                 backoff = (backoff * 2).min(60);
+            }
+        }
+    }
+}
+
+/// Sleep until the next report, waking early when the server has queued work for this
+/// machine (GET /api/fleet/wait, a 25 s long poll; older servers just get the plain sleep).
+async fn wait_for_work(client: &reqwest::Client, origin: &str, key: &str, interval: u64) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(interval);
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now()).as_secs();
+        if left == 0 {
+            return;
+        }
+        let url = format!("{origin}/api/fleet/wait?seconds={}", left.min(25));
+        match tokio::time::timeout(Duration::from_secs(left.min(25) + 10), call(client, reqwest::Method::GET, &url, Some(key), None)).await {
+            Ok(Ok((200, v))) if v["queued"] == true => return,
+            Ok(Ok((200, _))) => continue,
+            _ => {
+                tokio::time::sleep(Duration::from_secs(left)).await;
+                return;
             }
         }
     }
@@ -1030,7 +1278,7 @@ pub async fn run_action(origin: &str, machine: &str, action: &str) -> Result<Val
 /// `w3bs fleet run "CMD" --on all|m1,m2`: one shell command on many machines. Machines
 /// without the Run commands permission or the local opt-in come back as skipped, with why.
 /// With `wait`, polls until every machine finished (or the command's timeout plus pickup).
-pub async fn run_command(origin: &str, command: &str, on: &str, timeout: u64, wait: bool) -> Result<Value> {
+pub async fn run_command(origin: &str, command: &str, on: &str, timeout: u64, wait: bool, follow: bool) -> Result<Value> {
     if command.trim().is_empty() {
         return Err(Error::usage("INVALID_COMMAND", "give the command to run, quoted: w3bs fleet run \"uptime\" --on all"));
     }
@@ -1060,6 +1308,9 @@ pub async fn run_command(origin: &str, command: &str, on: &str, timeout: u64, wa
         _ => return Err(server_error("FLEET_RUN_FAILED", status, &v)),
     }
     let id = v["id"].as_str().unwrap_or_default().to_owned();
+    if follow && v["queued"].as_u64().unwrap_or(0) > 0 {
+        return follow_run(&client, origin, &token, &id).await;
+    }
     if !wait || v["queued"].as_u64().unwrap_or(0) == 0 {
         return Ok(json!({ "origin": origin, "run": v, "waited": false, "exit_code": run_exit_code(&v) }));
     }
@@ -1087,6 +1338,136 @@ pub fn run_exit_code(run: &Value) -> i32 {
     let results = run["results"].as_array().cloned().unwrap_or_default();
     let ok = !results.is_empty() && results.iter().all(|r| r["status"] == "done" && r["exit_code"].as_i64().unwrap_or(0) == 0);
     if ok { 0 } else { 1 }
+}
+
+/// Follow a run live over /api/fleet/runs/<id>/stream (SSE): stdout lines to stdout, stderr
+/// to stderr, prefixed with the machine name when there are several. Ctrl-C cancels the run
+/// (the agents kill their commands) and keeps following until the machines report back.
+pub async fn follow_run(client: &reqwest::Client, origin: &str, token: &str, id: &str) -> Result<Value> {
+    use futures::StreamExt;
+    let streaming = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().expect("http client");
+    let resp = streaming
+        .get(format!("{origin}/api/fleet/runs/{id}/stream"))
+        .bearer_auth(token)
+        .header("accept", "text/event-stream")
+        .send()
+        .await
+        .map_err(|e| Error::package("FLEET_UNAVAILABLE", format!("{origin}: {e}")).retryable())?;
+    match resp.status().as_u16() {
+        200 => {}
+        401 => return Err(signed_out(origin)),
+        s => return Err(Error::package("FLEET_RUN_FAILED", format!("the server answered {s}"))),
+    }
+    let mut body = resp.bytes_stream();
+    let mut buf = String::new();
+    let mut names: std::collections::HashSet<String> = Default::default();
+    let mut many = false;
+    let mut cancelled = false;
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
+    let mut out = std::io::stdout();
+    let mut err = std::io::stderr();
+    // Partial lines per machine and stream, so a prefix starts every line.
+    let mut pending: std::collections::HashMap<(String, bool), String> = Default::default();
+    'outer: loop {
+        tokio::select! {
+            _ = &mut ctrl_c, if !cancelled => {
+                cancelled = true;
+                eprintln!("\nw3bs: cancelling run {id} (the machines stop the command); press Ctrl-C again to stop following");
+                let _ = call(client, reqwest::Method::POST, &format!("{origin}/api/fleet/runs/{id}/cancel"), Some(token), Some(&json!({}))).await;
+                let again = tokio::signal::ctrl_c();
+                tokio::spawn(async move { let _ = again.await; std::process::exit(130); });
+            }
+            chunk = body.next() => {
+                let Some(Ok(bytes)) = chunk else { break 'outer };
+                buf.push_str(&String::from_utf8_lossy(&bytes));
+                while let Some(i) = buf.find("\n\n") {
+                    let block: String = buf.drain(..i + 2).collect();
+                    let event = block.lines().find_map(|l| l.strip_prefix("event: ")).unwrap_or("").to_owned();
+                    let data: Value = block.lines().find_map(|l| l.strip_prefix("data: ")).and_then(|d| serde_json::from_str(d).ok()).unwrap_or(Value::Null);
+                    match event.as_str() {
+                        "run" => {
+                            many = data["results"].as_array().map(|r| r.iter().filter(|x| x["status"] != "skipped").count() > 1).unwrap_or(false);
+                            for x in data["results"].as_array().into_iter().flatten().filter(|x| x["status"] == "skipped") {
+                                eprintln!("w3bs: {} skipped: {}", s_of(&x["machine_name"]), s_of(&x["reason"]));
+                            }
+                        }
+                        "output" => {
+                            let name = s_of(&data["machine"]);
+                            names.insert(name.clone());
+                            let is_err = data["stream"] == "stderr";
+                            let text = data["data"].as_str().unwrap_or_default();
+                            let slot = pending.entry((name.clone(), is_err)).or_default();
+                            slot.push_str(text);
+                            while let Some(j) = slot.find('\n') {
+                                let line: String = slot.drain(..=j).collect();
+                                let line = if many { format!("[{name}] {line}") } else { line };
+                                if is_err { let _ = err.write_all(line.as_bytes()); } else { let _ = out.write_all(line.as_bytes()); let _ = out.flush(); }
+                            }
+                        }
+                        "exit" => {
+                            let name = s_of(&data["machine"]);
+                            for is_err in [false, true] {
+                                if let Some(rest) = pending.remove(&(name.clone(), is_err)).filter(|r| !r.is_empty()) {
+                                    let line = if many { format!("[{name}] {rest}\n") } else { format!("{rest}\n") };
+                                    if is_err { let _ = err.write_all(line.as_bytes()); } else { let _ = out.write_all(line.as_bytes()); }
+                                }
+                            }
+                            let secs = data["duration_ms"].as_f64().map(|ms| format!(" in {:.1}s", ms / 1000.0)).unwrap_or_default();
+                            let code = data["exit_code"].as_i64().map(|c| format!("exit {c}")).unwrap_or_else(|| s_of(&data["status"]));
+                            let why = data["reason"].as_str().filter(|r| !r.is_empty()).map(|r| format!(": {r}")).unwrap_or_default();
+                            eprintln!("w3bs: {name} {code}{secs}{why}");
+                        }
+                        "done" => break 'outer,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    let (status, run) = call(client, reqwest::Method::GET, &format!("{origin}/api/fleet/runs/{id}"), Some(token), None).await?;
+    if status != 200 {
+        return Err(server_error("FLEET_RUNS_FAILED", status, &run));
+    }
+    let finished = run["finished"] == true;
+    Ok(json!({ "origin": origin, "run": run, "waited": true, "followed": true, "timed_out": !finished, "exit_code": if finished { run_exit_code(&run) } else { 1 } }))
+}
+
+fn s_of(v: &Value) -> String {
+    v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string())
+}
+
+/// `w3bs fleet clean <machine> [--apply]`: a DiskPush report of the machine's disk (what fills
+/// it, what is safe to free), or, with --apply, freeing exactly the safe items of the latest
+/// report. Follows the run live.
+pub async fn clean(origin: &str, machine: &str, apply: bool, follow: bool) -> Result<Value> {
+    let token = auth::access_token(origin).await?;
+    let client = http();
+    let list = machines(&client, origin, &token).await?;
+    let m = find_machine(&list, machine)?;
+    let mid = m["id"].as_str().unwrap_or_default().to_owned();
+    let body = json!({ "mode": if apply { "apply" } else { "report" } });
+    let (status, v) = call(&client, reqwest::Method::POST, &format!("{origin}/api/fleet/machines/{mid}/clean"), Some(&token), Some(&body)).await?;
+    match status {
+        200 => {}
+        401 => return Err(signed_out(origin)),
+        _ => return Err(server_error("FLEET_CLEAN_FAILED", status, &v)),
+    }
+    let id = v["id"].as_str().unwrap_or_default().to_owned();
+    let run = if follow { follow_run(&client, origin, &token, &id).await? } else { json!({ "run": v, "waited": false }) };
+    let (_, state) = call(&client, reqwest::Method::GET, &format!("{origin}/api/fleet/machines/{mid}/clean"), Some(&token), None).await?;
+    Ok(json!({ "origin": origin, "machine": m["name"], "apply": apply, "run": run["run"], "followed": run["followed"], "exit_code": run["exit_code"], "state": state }))
+}
+
+/// `w3bs fleet runs ID --follow`: follow it live; otherwise as `runs`.
+pub async fn runs_follow(origin: &str, id: Option<&str>, follow: bool) -> Result<Value> {
+    match (id, follow) {
+        (Some(id), true) => {
+            let token = auth::access_token(origin).await?;
+            follow_run(&http(), origin, &token, id).await
+        }
+        _ => runs(origin, id).await,
+    }
 }
 
 /// `w3bs fleet runs [ID]`: recent runs, or one run with each machine's output.
@@ -1238,14 +1619,14 @@ mod tests {
         assert!(matches!(plan_exec(true, "a\0b", None), Plan::Reject(_)));
         // The fixed allowlist still refuses exec: it only runs through plan_exec.
         assert!(matches!(plan(true, "exec", "/x/w3bs"), Plan::Reject(_)));
-        let v = exec_result(true, "false", None, |_: &str, _: &[String], _| Captured { exit_code: Some(1), stdout: "o".into(), stderr: "e".into(), timed_out: false });
+        let v = exec_result(true, "false", None, |_: &str, _: &[String], _| Captured { exit_code: Some(1), stdout: "o".into(), stderr: "e".into(), timed_out: false, cancelled: false });
         assert_eq!((v["status"].as_str(), v["exit_code"].as_i64(), v["stdout"].as_str(), v["stderr"].as_str()), (Some("failed"), Some(1), Some("o"), Some("e")));
     }
 
     #[test]
     fn exec_result_fits_the_server_body_limit() {
         let ctl = "\u{1}".repeat(EXEC_OUTPUT_LIMIT);
-        let v = exec_result(true, "x", None, |_: &str, _: &[String], _| Captured { exit_code: Some(0), stdout: ctl.clone(), stderr: ctl.clone(), timed_out: false });
+        let v = exec_result(true, "x", None, |_: &str, _: &[String], _| Captured { exit_code: Some(0), stdout: ctl.clone(), stderr: ctl.clone(), timed_out: false, cancelled: false });
         assert!(serde_json::to_string(&v).unwrap().len() <= RESULT_BODY_LIMIT);
         assert_eq!(v["status"], "done");
     }
@@ -1255,7 +1636,7 @@ mod tests {
     fn run_capture_exit_code_streams_and_caps() {
         let sh = |cmd: &str, secs: u64, limit: usize| run_capture("/bin/sh", &["-c".into(), cmd.into()], Duration::from_secs(secs), limit);
         let c = sh("echo out; echo err >&2; exit 3", 10, EXEC_OUTPUT_LIMIT);
-        assert_eq!(c, Captured { exit_code: Some(3), stdout: "out\n".into(), stderr: "err\n".into(), timed_out: false });
+        assert_eq!(c, Captured { exit_code: Some(3), stdout: "out\n".into(), stderr: "err\n".into(), timed_out: false, cancelled: false });
         let c = sh("i=0; while [ $i -lt 3000 ]; do echo 0123456789abcdefghijklmnopqrstuvwxyz; i=$((i+1)); done; echo END", 30, 1024);
         assert_eq!(c.exit_code, Some(0));
         assert!(c.stdout.len() <= 1024 + "…".len(), "{}", c.stdout.len());
@@ -1334,5 +1715,52 @@ mod tests {
         assert_eq!(jiff_like_parse("1970-01-01T00:00:00Z"), Ok(0));
         assert_eq!(jiff_like_parse("2026-10-14T00:00:00.000Z"), Ok(1_791_936_000));
         assert!(jiff_like_parse("yesterday").is_err());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod stream_tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn streams_chunks_and_cancel_kills_the_group() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let sink = Sink { tx, cancel: cancel.clone(), stdout: true };
+        let flip = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            flip.store(true, Ordering::Relaxed);
+        });
+        let started = std::time::Instant::now();
+        let c = run_capture_with("/bin/sh", &["-c".into(), "echo one; echo two >&2; sleep 30".into()], Duration::from_secs(20), [4096, 4096], Some(sink));
+        assert!(started.elapsed() < Duration::from_secs(5), "cancel stops it early");
+        assert!(c.cancelled && !c.timed_out);
+        assert!(c.stderr.contains("cancelled by the owner"));
+        let mut got = Vec::new();
+        while let Ok((err, b)) = rx.try_recv() {
+            got.push((err, String::from_utf8_lossy(&b).into_owned()));
+        }
+        assert!(got.contains(&(false, "one\n".into())), "{got:?}");
+        assert!(got.contains(&(true, "two\n".into())), "{got:?}");
+    }
+
+    #[test]
+    fn cleaner_needs_the_local_opt_in_and_clean_ids() {
+        assert_eq!(clean_result(false, "clean-report", &[], "w3bs", None)["status"], "failed");
+        let v = clean_result(true, "clean-apply", &["--all".into()], "w3bs", None);
+        assert_eq!(v["reason"], "no valid item ids to clean");
+        assert_eq!(clean_result(true, "clean-apply", &[], "w3bs", None)["status"], "failed");
+    }
+
+    #[test]
+    fn report_is_compacted() {
+        let full = json!({ "target": "local", "items": [{ "id": "cache:npm", "bytes": 5, "safety": "safe", "eligible": true, "why": "w", "step": { "kind": "cache" } }], "topDirs": [1, 2, 3], "plan": { "ids": ["cache:npm"] } });
+        let c = compact_report(&full);
+        assert!(c.get("topDirs").is_none());
+        assert_eq!(c["items"][0]["safety"], "safe");
+        assert!(c["items"][0].get("step").is_none());
     }
 }

@@ -575,6 +575,41 @@ pub fn human(r: &OperationResult) {
             }
             return;
         }
+        "fleet.clean" => {
+            let st = &r.data["state"];
+            let gb = |v: &Value| v.as_f64().map(|b| format!("{:.1} GB", b / 1e9)).unwrap_or_else(|| "?".into());
+            if let Some(d) = st["disk"].as_object() {
+                println!("{}: {} free of {} on {}", s(&r.data["machine"]), gb(&d["available"]), gb(&d["total"]), d["mount"].as_str().unwrap_or("/"));
+            }
+            if r.data["apply"] == true {
+                if let Some(a) = st["applied"].as_object() {
+                    println!("Freed {} ({} item(s)).", gb(&a["freedBytes"]), a.get("results").and_then(|x| x.as_array()).map(Vec::len).unwrap_or(0));
+                }
+            } else if let Some(items) = st["report"]["items"].as_array() {
+                let mut safe = 0.0;
+                for i in items {
+                    let mark = match (i["safety"].as_str(), i["eligible"] == true) {
+                        (Some("safe"), true) => { safe += i["bytes"].as_f64().unwrap_or(0.0); "SAFE " }
+                        (Some("safe-if-idle"), _) => "IDLE?",
+                        (Some("human"), _) => "HUMAN",
+                        _ => "kept ",
+                    };
+                    println!("  {mark} {:>9}  {}  {}", gb(&i["bytes"]), s(&i["title"]), i["path"].as_str().unwrap_or(""));
+                }
+                println!("Safe to free now: {}. Free it with: w3bs fleet clean {} --apply", gb(&Value::from(safe)), s(&r.data["machine"]));
+                println!("HUMAN items (databases, backups, volumes, containers) are never removed; IDLE? items need a closer look.");
+            }
+            if r.data["followed"] != true && !r.data["run"].is_null() {
+                println!("Queued; follow it with: w3bs fleet runs {} --follow", s(&r.data["run"]["id"]));
+            }
+            return;
+        }
+        "fleet.exec" | "fleet.runs" if !r.data["run"].is_null() && r.data["followed"] == true => {
+            let run = &r.data["run"];
+            let counts = run["counts"].as_object().map(|c| c.iter().map(|(k, v)| format!("{v} {k}")).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+            eprintln!("w3bs: run {} finished: {counts}", s(&run["id"]));
+            return;
+        }
         "fleet.exec" | "fleet.runs" if !r.data["run"].is_null() => {
             let run = &r.data["run"];
             println!("Run {} · {} · {}", s(&run["id"]), s(&run["command"]), s(&run["created_at"]));

@@ -17,6 +17,11 @@ const runForm = document.querySelector('form[data-form="fleet-run"]');
 const runMachines = document.getElementById('fleet-run-machines');
 const runCurrent = document.getElementById('fleet-run-current');
 const runHistory = document.getElementById('fleet-run-history');
+// Clean a disk (declared up here too: render() fills its machine list).
+const cleanForm = document.querySelector('form[data-form="fleet-clean"]');
+const cleanSelect = document.getElementById('fleet-clean-machine');
+const cleanState = document.getElementById('fleet-clean-state');
+
 let latestMachines = data.machines;
 
 async function call(path, { method = 'GET', body } = {}) {
@@ -460,6 +465,7 @@ function render(view) {
   summary(view);
   latestMachines = view.machines;
   runTargets(view.machines);
+  cleanTargets(view.machines);
   const table = deviceTable(view);
   devicesBox.replaceChildren(...(table ? [table] : []));
   list.replaceChildren(
@@ -666,16 +672,109 @@ function runView(run) {
 }
 
 let runTimer;
-async function watchRun(id) {
+// A finished run: the stored audit record with each machine's output tail.
+async function showStoredRun(id, into = runCurrent) {
+  const run = await call(`/api/fleet/runs/${encodeURIComponent(id)}`);
+  into.replaceChildren(runView(run));
+  return run;
+}
+// A running run, live: Server-Sent Events from /api/fleet/runs/<id>/stream, one pane per
+// machine; Cancel stops it everywhere. Ends with the stored record.
+function followRun(id, into = runCurrent, onDone) {
   clearTimeout(runTimer);
+  into.liveSource?.close();
+  const panes = new Map();
+  const head = el('p', {}, []);
+  const cancel = el('button', {
+    type: 'button',
+    className: 'small-button',
+    textContent: 'Cancel',
+    onclick: async () => {
+      cancel.disabled = true;
+      try {
+        await call(`/api/fleet/runs/${encodeURIComponent(id)}/cancel`, {
+          method: 'POST',
+          body: {},
+        });
+        cancel.textContent = 'Cancelling…';
+      } catch (error) {
+        cancel.textContent = error.message;
+      }
+    },
+  });
+  const box = el('div', { className: 'fleet-live' }, [head, cancel]);
+  into.replaceChildren(box);
+  const pane = (machineId, name) => {
+    let p = panes.get(machineId);
+    if (!p) {
+      const pill = el('span', { className: 'pill', textContent: 'running' });
+      const pre = el('pre', { className: 'instructions fleet-live-out' });
+      p = { pill, pre };
+      box.append(
+        el('article', { className: 'fleet-run-result' }, [
+          el('div', { className: 'fleet-head' }, [
+            el('strong', { textContent: name || machineId }),
+            pill,
+          ]),
+          pre,
+        ]),
+      );
+      panes.set(machineId, p);
+    }
+    return p;
+  };
+  const source = new EventSource(`/api/fleet/runs/${encodeURIComponent(id)}/stream`);
+  into.liveSource = source;
+  source.addEventListener('run', (ev) => {
+    const run = JSON.parse(ev.data);
+    head.replaceChildren(
+      el('code', { textContent: run.command }),
+      el('span', { className: 'muted', textContent: ' · live' }),
+    );
+    for (const r of run.results)
+      if (r.status === 'skipped') {
+        const p = pane(r.machine_id, r.machine_name);
+        p.pill.textContent = 'skipped';
+        p.pre.textContent = r.reason;
+      } else pane(r.machine_id, r.machine_name);
+  });
+  source.addEventListener('output', (ev) => {
+    const c = JSON.parse(ev.data);
+    const p = pane(c.machine_id, c.machine);
+    const stick = p.pre.scrollTop + p.pre.clientHeight >= p.pre.scrollHeight - 8;
+    p.pre.append(
+      c.stream === 'stderr'
+        ? el('span', { className: 'fleet-stderr', textContent: c.data })
+        : c.data,
+    );
+    if (p.pre.childNodes.length > 4000) p.pre.firstChild.remove();
+    if (stick) p.pre.scrollTop = p.pre.scrollHeight;
+  });
+  source.addEventListener('exit', (ev) => {
+    const x = JSON.parse(ev.data);
+    const p = pane(x.machine_id, x.machine);
+    const secs = x.duration_ms != null ? ` · ${(x.duration_ms / 1000).toFixed(1)}s` : '';
+    p.pill.textContent = `${x.exit_code != null ? `exit ${x.exit_code}` : x.status}${secs}`;
+    p.pill.className = `pill ${x.status === 'done' && x.exit_code === 0 ? 'green' : 'red'}`;
+    if (x.reason)
+      p.pre.append(el('span', { className: 'fleet-stderr', textContent: `\n${x.reason}\n` }));
+  });
+  source.addEventListener('done', () => {
+    source.close();
+    cancel.remove();
+    head.append(el('span', { className: 'muted', textContent: ' · finished' }));
+    loadRuns();
+    onDone?.();
+  });
+  source.onerror = () => {
+    if (source.readyState === EventSource.CLOSED) return;
+  };
+}
+async function watchRun(id) {
   try {
     const run = await call(`/api/fleet/runs/${encodeURIComponent(id)}`);
-    runCurrent.replaceChildren(runView(run));
-    if (!run.finished) {
-      runTimer = setTimeout(() => watchRun(id), 2000);
-      return;
-    }
-    await loadRuns();
+    if (run.finished) runCurrent.replaceChildren(runView(run));
+    else followRun(id);
   } catch (error) {
     runCurrent.replaceChildren(el('p', { className: 'form-status', textContent: error.message }));
   }
@@ -746,10 +845,151 @@ runForm?.addEventListener('submit', async (event) => {
       body: { command, timeoutSec: Number(values.get('timeoutSec')) || undefined, machineIds },
     });
     status.textContent = `Queued on ${run.queued}, skipped ${run.skipped}.`;
-    await watchRun(run.id);
+    if (run.queued) followRun(run.id);
+    else await showStoredRun(run.id);
   } catch (error) {
     status.textContent = error.message;
   } finally {
     button.disabled = false;
   }
 });
+
+// ------------------------------------------------------------------ disk clean (DiskPush)
+function GB(b) {
+  return Number.isFinite(b) ? `${(b / 1e9).toFixed(1)} GB` : '?';
+}
+function cleanTargets(machines) {
+  if (!cleanSelect) return;
+  const keep = cleanSelect.value;
+  cleanSelect.replaceChildren(
+    ...machines.map((m) => {
+      const ok = m.permissions?.['disk.clean'] && m.info?.clean;
+      const free = m.info?.disk?.available != null ? ` · ${GB(m.info.disk.available)} free` : '';
+      return el('option', {
+        value: m.id,
+        textContent: `${m.name}${free}${ok ? '' : m.info?.clean ? ' (Clean the disk permission is off)' : ' (needs w3bs 0.1.26+ and allow-exec on)'}`,
+        disabled: !ok,
+      });
+    }),
+  );
+  if ([...cleanSelect.options].some((o) => o.value === keep)) cleanSelect.value = keep;
+  else {
+    const first = [...cleanSelect.options].find((o) => !o.disabled);
+    if (first) cleanSelect.value = first.value;
+  }
+}
+const SAFETY = {
+  safe: ['SAFE', 'green'],
+  'safe-if-idle': ['IF IDLE', ''],
+  human: ['NEEDS A PERSON', 'red'],
+};
+async function showClean(id) {
+  if (!id || !cleanState) return;
+  const st = await call(`/api/fleet/machines/${encodeURIComponent(id)}/clean`).catch(() => null);
+  if (!st) return;
+  const apply = cleanForm.querySelector('button[value="apply"]');
+  const parts = [];
+  if (st.disk)
+    parts.push(
+      el('p', {
+        textContent: `${st.name}: ${GB(st.disk.available)} free of ${GB(st.disk.total)} on ${st.disk.mount || '/'}`,
+      }),
+    );
+  if (st.applied)
+    parts.push(
+      el('p', {
+        className: 'fleet-clean-freed',
+        textContent: `Last clean ${ago(st.applied.created_at)}: freed ${GB(st.applied.freedBytes)}.`,
+      }),
+    );
+  const items = st.report?.items ?? [];
+  const safe = items.filter((i) => i.safety === 'safe' && i.eligible);
+  const fresh = st.report && Date.now() - Date.parse(st.report.created_at) < 60 * 60_000;
+  apply.disabled = !(fresh && safe.length);
+  apply.textContent =
+    safe.length && fresh
+      ? `Free safe items (${GB(safe.reduce((n, i) => n + (i.bytes || 0), 0))})`
+      : 'Free safe items';
+  if (st.report) {
+    parts.push(
+      el('p', {
+        className: 'muted',
+        textContent: `Report ${ago(st.report.created_at)}: ${items.length} items, ${safe.length} safe to free now.${fresh ? '' : ' Older than an hour: make a new report before cleaning.'}`,
+      }),
+    );
+    parts.push(
+      el('div', { className: 'table-wrap' }, [
+        el('table', { className: 'platform-table fleet-clean-table' }, [
+          el('thead', {}, [
+            el(
+              'tr',
+              {},
+              ['Safety', 'Size', 'What', 'Why'].map((h) =>
+                el('th', { scope: 'col', textContent: h }),
+              ),
+            ),
+          ]),
+          el(
+            'tbody',
+            {},
+            items.slice(0, 200).map((i) => {
+              const [label, tone] = SAFETY[i.safety] ?? [i.safety, ''];
+              return el('tr', {}, [
+                el('td', {}, [
+                  el('span', {
+                    className: `pill ${i.eligible || i.safety !== 'safe' ? tone : ''}`,
+                    textContent: i.safety === 'safe' && !i.eligible ? 'SAFE, NOT NOW' : label,
+                  }),
+                ]),
+                el('td', {
+                  className: 'fleet-num',
+                  textContent: `${i.upTo ? '≥ ' : ''}${GB(i.bytes)}`,
+                }),
+                el('td', {}, [
+                  el('strong', { textContent: i.title }),
+                  i.path ? el('div', { className: 'muted break', textContent: i.path }) : null,
+                ]),
+                el('td', {
+                  className: 'muted',
+                  textContent:
+                    i.safety === 'human' && i.suggested
+                      ? `${i.why} By hand: ${i.suggested}`
+                      : i.why,
+                }),
+              ]);
+            }),
+          ),
+        ]),
+      ]),
+    );
+  }
+  cleanState.replaceChildren(...parts);
+}
+cleanSelect?.addEventListener('change', () => showClean(cleanSelect.value));
+cleanForm?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const mode = event.submitter?.value === 'apply' ? 'apply' : 'report';
+  const status = cleanForm.querySelector('.form-status');
+  const id = cleanSelect.value;
+  if (!id) return (status.textContent = 'Pick a machine that allows Clean the disk.');
+  if (mode === 'apply' && !confirm('Free the items the latest report marked safe on this machine?'))
+    return;
+  status.textContent =
+    mode === 'apply' ? 'Cleaning…' : 'Reading the disk (a few minutes on a big machine)…';
+  try {
+    const run = await call(`/api/fleet/machines/${encodeURIComponent(id)}/clean`, {
+      method: 'POST',
+      body: { mode },
+    });
+    const live = el('div');
+    cleanState.replaceChildren(live);
+    followRun(run.id, live, () => {
+      status.textContent = mode === 'apply' ? 'Done.' : 'Report ready.';
+      showClean(id);
+    });
+  } catch (error) {
+    status.textContent = error.message;
+  }
+});
+cleanTargets(latestMachines);
+showClean(cleanSelect?.value);

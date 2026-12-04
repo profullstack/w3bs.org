@@ -3202,3 +3202,21 @@ footer.pfs-footer p {
 .agents-plan .actions {
   margin-top: 12px;
 }
+
+/* Live run output and the disk cleaner on /fleet. */
+.fleet-live-out {
+  max-height: 24rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.fleet-live-out .fleet-stderr,
+.fleet-run-result .fleet-stderr {
+  color: #b3261e;
+}
+.fleet-clean-table td {
+  vertical-align: top;
+}
+.fleet-clean-freed {
+  font-weight: 600;
+}

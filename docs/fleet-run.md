@@ -80,3 +80,53 @@ All owner only (a w3bs.org session or a `w3bs login` bearer token).
 
 Result statuses: `queued`, `running`, `done` (exit 0), `failed` (non-zero exit, timeout, refused
 by the agent, or dropped) and `skipped`.
+
+## Live output (w3bs 0.1.26)
+
+Agents on w3bs 0.1.26 or later start a queued command within about a second (they long-poll
+`GET /api/fleet/wait` between reports) and stream stdout and stderr while it runs.
+
+- **Follow a run**: `GET /api/fleet/runs/<id>/stream` (owner: browser session or `w3bs login`
+  bearer) is a `text/event-stream`:
+  - `run`: the run as stored (command, targets, skipped machines with the reason);
+  - `output`: `{machine_id, machine, stream: "stdout"|"stderr", data, seq}` per chunk;
+  - `exit`: `{machine_id, machine, status, exit_code, reason, duration_ms}` per machine;
+  - `done`: every machine has finished; the stream closes. `: ping` comments every 15 s.
+  A viewer that joins late gets the buffered output first (the newest 512 KB per machine, in
+  memory only, kept ten minutes after the run ends). The audit record stays as before: the
+  last 64 KB of stdout and stderr, exit code, who, when, where.
+- **Cancel**: `POST /api/fleet/runs/<id>/cancel`. Queued commands are dropped at once;
+  running ones are killed (the whole process group) by the agent on its next output post,
+  within about a second, and reported as failed with "cancelled by the owner".
+- **CLI**: `w3bs fleet run "make test" --on web1,web2 --follow` (or `-f`) prints each line as
+  it arrives, prefixed with the machine name when there are several; Ctrl-C cancels the run
+  and keeps following until the machines report back (Ctrl-C again to stop following).
+  `w3bs fleet runs <id> --follow` follows a run started elsewhere.
+- **Page**: the Run a command panel on /fleet shows each machine's output live, with Cancel.
+
+The agent posts output to `POST /api/fleet/actions/<id>/output` with its machine key
+(`{chunks: [{stream, data}]}`, answered with `{cancel}`); live output per action stops at 8 MB.
+
+## Clean a disk (DiskPush)
+
+`w3bs fleet clean <machine>` and the Clean a disk panel on /fleet run the
+[DiskPush](https://diskpush.com) cleaner on a machine as a run, streamed and audited like any
+other:
+
+1. **Report** (`diskpush clean report --json`, read-only): what fills the disk, and every
+   item it found with its safety class and reason: `safe` (download caches, rotated logs,
+   old unused images, stale partial files), `safe-if-idle` (build output) or `human`
+   (databases, backups, volumes, stopped containers: only ever listed, with a command to do
+   it by hand). The agent installs diskpush with `w3bs install diskpush.com/diskpush` first
+   when it is missing.
+2. **Free safe items** (`w3bs fleet clean <machine> --apply`): runs
+   `diskpush clean run --apply --ids <ids>` with exactly the items the latest report (at most
+   an hour old) marked `safe` and eligible. DiskPush re-checks every guard on the machine
+   before deleting anything. The page shows the bytes freed.
+
+It needs the machine's **Clean the disk** permission on /fleet (off by default) and the
+machine's local opt-in for remote tasks, `w3bs fleet allow-exec on`, on w3bs 0.1.26 or later.
+
+API: `GET /api/fleet/machines/<id>/clean` (disk, latest report, latest clean),
+`POST /api/fleet/machines/<id>/clean {mode: "report"|"apply"}` (returns the run; follow it
+with the stream above).
