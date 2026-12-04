@@ -3173,6 +3173,37 @@ footer.pfs-footer p {
   font-size: 22px;
   overflow-wrap: anywhere;
 }
+/* A session with no terminal (Claude Code hooks, MCP): what it is and what it is doing. */
+.session-about {
+  max-width: 46rem;
+  margin: 1rem 0;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--line, currentColor);
+  border-radius: 0.5rem;
+}
+.session-about p {
+  margin: 0 0 0.75rem;
+}
+.session-about-now {
+  font-weight: 600;
+}
+.session-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+  margin: 0;
+  font-size: 0.9em;
+}
+.session-facts dt {
+  opacity: 0.7;
+}
+.session-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.session-term-wrap[hidden] {
+  display: none;
+}
 .session-term-wrap {
   background: #111;
   border-radius: 8px;
