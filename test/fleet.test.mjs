@@ -437,6 +437,14 @@ test('fleet: an OpenDevice inventory merges with joined machines and adds up the
     assert.equal(view.devices.find((d) => d.id === 'eu1').monthly.amount, 10, 'year / 12');
     assert.deepEqual(view.summary.unstated, ['ops-phone', 'tab'], 'never guessed');
     assert.equal(view.summary.monthly_text, '€10.00 + $189.00');
+    // Sales price is 2x cost, per currency; an unstated cost has no sale price.
+    assert.equal(view.summary.markup, 2);
+    assert.equal(view.summary.sale_text, '€20.00 + $378.00');
+    for (const d of [...view.machines.map((m) => m.device).filter(Boolean), ...view.devices]) {
+      if (d.monthly?.state === 'stated')
+        assert.equal(d.sale.amount, Math.round(d.monthly.amount * 200) / 100);
+      else assert.equal(d.sale.amount, null);
+    }
     assert.equal(view.summary.devices, 5);
     assert.equal(view.summary.matched, 1);
     assert.equal(view.summary.agentless, 4);

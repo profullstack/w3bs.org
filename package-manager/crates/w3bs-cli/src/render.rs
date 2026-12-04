@@ -538,17 +538,18 @@ pub fn human(r: &OperationResult) {
                         s(&d["provider"]),
                         if m["online"] == true { "online".into() } else { "offline".into() },
                         if d.is_null() { "not in inventory".into() } else { crate::fleet::monthly_text(&d["monthly"]) },
+                        if d.is_null() { "-".into() } else { crate::fleet::monthly_text(&d["sale"]) },
                     ]
                 })
                 .collect();
             rows.extend(r.data["devices"].as_array().cloned().unwrap_or_default().iter().map(|d| {
-                vec![class(d), s(&d["name"]), s(&d["provider"]), "none".into(), crate::fleet::monthly_text(&d["monthly"])]
+                vec![class(d), s(&d["name"]), s(&d["provider"]), "none".into(), crate::fleet::monthly_text(&d["monthly"]), crate::fleet::monthly_text(&d["sale"])]
             }));
             if rows.is_empty() {
                 println!("No devices yet. Run `w3bs fleet inventory import opendevice.json`, or join a machine from {}/fleet.", s(&r.data["origin"]));
                 return;
             }
-            table(&["CLASS", "DEVICE", "PROVIDER", "AGENT", "$/MO"], rows);
+            table(&["CLASS", "DEVICE", "PROVIDER", "AGENT", "COST/MO", "SELL/MO"], rows);
             let unstated: Vec<String> = sum["unstated"].as_array().cloned().unwrap_or_default().iter().map(s).collect();
             if sum["devices"].as_u64().unwrap_or(0) == 0 {
                 println!("\nNo inventory: import one to see costs (w3bs fleet inventory import opendevice.json).");
@@ -559,6 +560,10 @@ pub fn human(r: &OperationResult) {
                     s(&sum["counted"]),
                     if unstated.is_empty() { String::new() } else { format!(", unstated: {}", unstated.join(", ")) }
                 );
+                // Sales price: the server's markup (2x) over cost. Older servers do not send it.
+                if let Some(sale) = sum["sale_text"].as_str() {
+                    println!("Sell at {}x: {}", s(&sum["markup"]), sale);
+                }
             }
             return;
         }

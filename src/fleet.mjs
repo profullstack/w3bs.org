@@ -24,6 +24,9 @@ import {
 } from '@profullstack/fleet';
 import { W3bsError } from './core.mjs';
 
+// Sales price of a device = this many times what it costs us a month (Anthony 2026-12-04).
+export const SALES_MARKUP = 2;
+
 const tables = () => `
   CREATE TABLE IF NOT EXISTS fleet_tokens (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, allow_actions INTEGER NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT);
   CREATE TABLE IF NOT EXISTS fleet_machines (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, agent_key_hash TEXT NOT NULL UNIQUE, allow_actions INTEGER NOT NULL, info TEXT NOT NULL, created_at TEXT NOT NULL, last_seen_at TEXT);
@@ -1088,6 +1091,23 @@ export function createFleet(db, { events } = {}) {
   }
   // Only what the fleet page shows about an inventory device; the stored document
   // keeps everything (GET /api/fleet/inventory returns it whole).
+  // What the device is sold for: SALES_MARKUP x its monthly cost. A cost that is not
+  // stated (unstated, shared bill, one-off) has no sale price either: never guessed.
+  const saleOf = (monthly) =>
+    monthly?.state === 'stated' && typeof monthly.amount === 'number'
+      ? {
+          amount: Math.round(monthly.amount * SALES_MARKUP * 100) / 100,
+          currency: monthly.currency ?? null,
+          state: 'stated',
+        }
+      : { amount: null, currency: null, state: monthly?.state ?? 'unstated' };
+  const saleTotals = (monthly) =>
+    Object.fromEntries(
+      Object.entries(monthly).map(([currency, amount]) => [
+        currency,
+        Math.round(amount * SALES_MARKUP * 100) / 100,
+      ]),
+    );
   const deviceView = (device, monthly) => ({
     id: device.id,
     name: device.name,
@@ -1099,6 +1119,7 @@ export function createFleet(db, { events } = {}) {
       [device.location?.region, device.location?.country].filter(Boolean).join(', ') || null,
     hostnames: device.hostnames,
     monthly,
+    sale: saleOf(monthly),
     // What the invoice actually says, so the page can show a yearly bill as
     // yearly instead of passing its /12 off as a monthly charge. `monthly`
     // from @profullstack/fleet is always normalised and drops the interval.
@@ -1124,6 +1145,9 @@ export function createFleet(db, { events } = {}) {
       agentless: 0,
       monthly: {},
       monthly_text: formatMonthly({}),
+      markup: SALES_MARKUP,
+      sale: {},
+      sale_text: formatMonthly({}),
       counted: 0,
       unstated: [],
       by_profile: {},
@@ -1167,6 +1191,8 @@ export function createFleet(db, { events } = {}) {
         agentless: agentless.length,
         monthly: cost.monthly,
         monthly_text: formatMonthly(cost.monthly),
+        sale: saleTotals(cost.monthly),
+        sale_text: formatMonthly(saleTotals(cost.monthly)),
         counted: cost.counted,
         unstated: cost.unstated,
         by_profile: byProfile,
