@@ -356,6 +356,7 @@ function deviceTable(view) {
         textContent: m.online ? 'online' : 'offline',
       }),
       monthly: m.device?.monthly,
+      sale: m.device?.sale,
       inInventory: Boolean(m.device),
     })),
     ...view.devices.map((d) => ({
@@ -374,6 +375,7 @@ function deviceTable(view) {
             : 'Phones and tablets are listed from the inventory; the W3BS app agent is not out yet.',
       }),
       monthly: d.monthly,
+      sale: d.sale,
       inInventory: true,
     })),
   ];
@@ -386,7 +388,13 @@ function deviceTable(view) {
         el('th', { scope: 'col', textContent: 'Device' }),
         el('th', { scope: 'col', className: 'fleet-col-provider', textContent: 'Provider' }),
         el('th', { scope: 'col', textContent: 'Agent' }),
-        el('th', { scope: 'col', className: 'fleet-num', textContent: '$/mo' }),
+        el('th', { scope: 'col', className: 'fleet-num', textContent: 'Cost $/mo' }),
+        el('th', {
+          scope: 'col',
+          className: 'fleet-num',
+          textContent: 'Sell $/mo',
+          title: `Sales price: ${s.markup ?? 2}x cost`,
+        }),
       ]),
     ]),
     el(
@@ -411,6 +419,10 @@ function deviceTable(view) {
                 : monthlyText(r.monthly),
             title: billedText(r.billed) ? `billed ${billedText(r.billed)}` : '',
           }),
+          el('td', {
+            className: `fleet-num${r.sale?.state === 'stated' ? '' : ' muted'}`,
+            textContent: r.sale ? monthlyText(r.sale) : '—',
+          }),
         ]),
       ),
     ),
@@ -429,6 +441,7 @@ function deviceTable(view) {
               textContent: s.unstated.length ? `${s.unstated.length} unstated` : '',
             }),
             el('td', { className: 'fleet-num fleet-total', textContent: s.monthly_text }),
+            el('td', { className: 'fleet-num fleet-total', textContent: s.sale_text ?? '' }),
           ]),
         ])
       : null,
@@ -442,7 +455,8 @@ function summary(view) {
         [String(s.devices), s.devices === 1 ? 'device' : 'devices'],
         [String(s.machines), 'joined'],
         [String(s.agentless), 'without an agent'],
-        [s.monthly_text, 'a month'],
+        [s.monthly_text, 'cost a month'],
+        [s.sale_text ?? '—', `sales price a month (${s.markup ?? 2}x)`],
         [String(s.unstated.length), 'cost unstated'],
       ]
     : [[String(s.machines), s.machines === 1 ? 'machine' : 'machines']];
