@@ -236,11 +236,13 @@ mod unix {
                         pending_out.extend_from_slice(&bytes);
                     }
                     Some(Ev::LocalKeys) => {
-                        // Answered at the keyboard: take the question off the phone.
-                        if let (Some((pid, _)), Some(m)) = (open.take(), mirror.as_mut()) {
-                            m.close_prompt(&pid).await;
+                        // Answered at the keyboard: take the question off the phone, and wait
+                        // for new output before filing another. A stray key with no question
+                        // open changes nothing.
+                        if let Some((pid, _)) = open.take() {
+                            if let Some(m) = mirror.as_mut() { m.close_prompt(&pid).await; }
+                            since_answer = 0;
                         }
-                        since_answer = 0;
                     }
                     Some(Ev::Exit(code)) => { exit_code = code; break; }
                     None => { exit_code = None; break; }

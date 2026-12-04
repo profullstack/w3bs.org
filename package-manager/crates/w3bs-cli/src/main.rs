@@ -51,6 +51,8 @@ Apps:
              w3bs fleet sessions      your agent sessions; w3bs fleet answer <id> yes
              w3bs fleet run <m> <a>   queue refresh, update or restart-desktop on a machine
              w3bs fleet run CMD --on all   run a shell command across your fleet
+             w3bs fleet run CMD --on m1 -f    ...and watch each machine's output live
+             w3bs fleet clean <m>     what fills a machine's disk; --apply frees the safe items
              w3bs fleet allow-exec on let w3bs.org/fleet run commands on this machine
              w3bs fleet inventory import <file>  store your OpenDevice inventory (every device)
              w3bs fleet cost          every device, agent or not, and the monthly total
@@ -733,6 +735,9 @@ enum FleetCmd {
         /// With --on: print the run id and return without waiting for the results
         #[arg(long)]
         no_wait: bool,
+        /// With --on: print each machine's output live as it runs (Ctrl-C cancels the run)
+        #[arg(long, short = 'f')]
+        follow: bool,
         /// Name shown on w3bs.org/fleet/agents (default: the command line)
         #[arg(long)]
         title: Option<String>,
@@ -788,10 +793,29 @@ enum FleetCmd {
     Hook {
         event: String,
     },
+    /// Free disk space on a machine with the DiskPush cleaner: a report first (what fills the
+    /// disk, each item's safety class and why), then `--apply` frees only the items marked
+    /// safe in the latest report. Databases, backups, volumes and containers are only reported.
+    /// Needs the machine's Clean the disk permission and `w3bs fleet allow-exec on` on it
+    Clean {
+        /// Machine name or id from `w3bs fleet ls`
+        machine: String,
+        /// Free the safe items of the latest report (make a report first)
+        #[arg(long)]
+        apply: bool,
+        /// Return at once instead of following the run
+        #[arg(long)]
+        no_wait: bool,
+        #[command(flatten)]
+        a: Api,
+    },
     /// Recent command runs (who ran what, where, and how it went), or one run's output
     Runs {
         /// A run id from `w3bs fleet runs` to show each machine's exit code and output
         id: Option<String>,
+        /// Follow a running run's output live
+        #[arg(long, short = 'f', requires = "id")]
+        follow: bool,
         #[command(flatten)]
         a: Api,
     },
@@ -1215,7 +1239,7 @@ fn main() {
     let mut code = res.result.exit_code();
     // `os setup --json` reports the script's own exit code as its exit code.
     // `fleet run --on` exits 1 unless every machine ran the command and it exited 0.
-    if matches!(res.operation.as_str(), "os.setup" | "fleet.exec" | "fleet.runs" | "fleet.session") && let Some(c) = res.data.get("exit_code").and_then(|c| c.as_i64()) {
+    if matches!(res.operation.as_str(), "os.setup" | "fleet.exec" | "fleet.runs" | "fleet.session" | "fleet.clean") && let Some(c) = res.data.get("exit_code").and_then(|c| c.as_i64()) {
         code = c as i32;
     }
     if res.result == Overall::Ok && res.data.get("handoff").and_then(|h| h.as_bool()) == Some(true) {
@@ -1596,12 +1620,12 @@ async fn run_fleet(cmd: FleetCmd) -> (&'static str, w3bs_core::Result<OperationR
         FleetCmd::Status { config } => local("fleet.status", fleet::status(config.as_deref())),
         FleetCmd::Leave { config } => local("fleet.leave", fleet::leave(config.as_deref()).await),
         FleetCmd::Ls { a } => ("fleet.ls", account("fleet.ls", &a, |o| async move { fleet::ls(&o).await }).await),
-        FleetCmd::Run { command, on, timeout, no_wait, title, watch_only, no_prompts, mut a } => match run_mode(command, on, timeout, no_wait, &mut a) {
+        FleetCmd::Run { command, on, timeout, no_wait, follow, title, watch_only, no_prompts, mut a } => match run_mode(command, on, timeout, no_wait, &mut a) {
             RunMode::Local(command) => {
                 fleet_origin(&mut a);
                 ("fleet.session", account("fleet.session", &a, |o| async move { pty::run(&o, pty::RunOpts { command, title, watch_only, no_prompts }).await }).await)
             }
-            RunMode::Exec { command, on, timeout, wait } => ("fleet.exec", account("fleet.exec", &a, |o| async move { fleet::run_command(&o, &command, &on, timeout, wait).await }).await),
+            RunMode::Exec { command, on, timeout, wait, follow: f } => ("fleet.exec", account("fleet.exec", &a, |o| async move { fleet::run_command(&o, &command, &on, timeout, wait, f || follow).await }).await),
             RunMode::Action { machine, action } => ("fleet.run", account("fleet.run", &a, |o| async move { fleet::run_action(&o, &machine, &action).await }).await),
             RunMode::Bad(e) => ("fleet.exec", Err(e)),
         },
@@ -1612,7 +1636,8 @@ async fn run_fleet(cmd: FleetCmd) -> (&'static str, w3bs_core::Result<OperationR
         FleetCmd::Sessions { status, a } => ("fleet.sessions", account("fleet.sessions", &a, |o| async move { agents::sessions(&o, status.as_deref()).await }).await),
         FleetCmd::Answer { session, answer, a } => ("fleet.answer", account("fleet.answer", &a, |o| async move { agents::answer(&o, &session, &answer.join(" ")).await }).await),
         FleetCmd::Mcp { .. } | FleetCmd::Hook { .. } => unreachable!("handled before the runtime's result rendering"),
-        FleetCmd::Runs { id, a } => ("fleet.runs", account("fleet.runs", &a, |o| async move { fleet::runs(&o, id.as_deref()).await }).await),
+        FleetCmd::Runs { id, follow, a } => ("fleet.runs", account("fleet.runs", &a, |o| async move { fleet::runs_follow(&o, id.as_deref(), follow).await }).await),
+        FleetCmd::Clean { machine, apply, no_wait, a } => ("fleet.clean", account("fleet.clean", &a, |o| async move { fleet::clean(&o, &machine, apply, !no_wait).await }).await),
         FleetCmd::AllowExec { state, config } => local("fleet.allow_exec", fleet::allow_exec_set(config.as_deref(), state.as_deref().map(|s| s == "on"))),
         FleetCmd::Rm { machine, a } => ("fleet.rm", account("fleet.rm", &a, |o| async move { fleet::rm(&o, &machine).await }).await),
         FleetCmd::Inventory { action } => match action {
@@ -1627,7 +1652,7 @@ async fn run_fleet(cmd: FleetCmd) -> (&'static str, w3bs_core::Result<OperationR
 /// Run an account command against the resolved origin and wrap its data.
 enum RunMode {
     Local(Vec<String>),
-    Exec { command: String, on: String, timeout: u64, wait: bool },
+    Exec { command: String, on: String, timeout: u64, wait: bool, follow: bool },
     Action { machine: String, action: String },
     Bad(w3bs_core::Error),
 }
@@ -1637,6 +1662,7 @@ enum RunMode {
 /// PATH) queues an action; anything else is a local program mirrored to Fleet Agents.
 fn run_mode(mut command: Vec<String>, mut on: Option<String>, mut timeout: u64, mut no_wait: bool, a: &mut Api) -> RunMode {
     // Options after the command land in `command` (trailing var arg); take back ours.
+    let mut follow = false;
     if on.is_some() || command.iter().any(|w| w == "--on" || w.starts_with("--on=")) {
         let mut rest = Vec::new();
         let mut it = command.into_iter();
@@ -1645,13 +1671,14 @@ fn run_mode(mut command: Vec<String>, mut on: Option<String>, mut timeout: u64, 
                 "--on" => on = it.next(),
                 "--timeout" => timeout = it.next().and_then(|t| t.parse().ok()).unwrap_or(timeout).clamp(1, 600),
                 "--no-wait" => no_wait = true,
+                "--follow" | "-f" => follow = true,
                 "--api" => a.api = it.next(),
                 _ if w.starts_with("--on=") => on = Some(w[5..].to_owned()),
                 _ => rest.push(w),
             }
         }
         return match (on, rest.len()) {
-            (Some(on), 1) => RunMode::Exec { command: rest.remove(0), on, timeout, wait: !no_wait },
+            (Some(on), 1) => RunMode::Exec { command: rest.remove(0), on, timeout, wait: !no_wait, follow },
             _ => RunMode::Bad(w3bs_core::Error::usage("BAD_ARGUMENTS", "with --on, give only the command, quoted: w3bs fleet run \"uptime\" --on all")),
         };
     }
@@ -1941,12 +1968,13 @@ mod tests {
         assert!(matches!(mode(&["claude"]), RunMode::Local(c) if c == ["claude"]));
         assert!(matches!(mode(&["claude", "--resume", "-p", "hi"]), RunMode::Local(c) if c == ["claude", "--resume", "-p", "hi"]));
         assert!(matches!(mode(&["--title", "x", "bash", "-c", "ls"]), RunMode::Local(c) if c == ["bash", "-c", "ls"]));
-        assert!(matches!(mode(&["uptime", "--on", "all"]), RunMode::Exec { command, on, timeout: 60, wait: true } if command == "uptime" && on == "all"));
+        assert!(matches!(mode(&["uptime", "--on", "all"]), RunMode::Exec { command, on, timeout: 60, wait: true, .. } if command == "uptime" && on == "all"));
         assert!(matches!(mode(&["--on", "web1", "--timeout", "5", "df -h"]), RunMode::Exec { command, on, timeout: 5, .. } if command == "df -h" && on == "web1"));
         assert!(matches!(mode(&["uptime", "--on", "all", "--no-wait"]), RunMode::Exec { wait: false, .. }));
         assert!(matches!(mode(&["no-such-box-xyz", "update"]), RunMode::Action { machine, action } if machine == "no-such-box-xyz" && action == "update"));
         // A real program with an "update" argument runs locally.
         assert!(matches!(mode(&["sh", "update"]), RunMode::Local(_)));
         assert!(matches!(mode(&["a", "b", "--on", "all"]), RunMode::Bad(_)));
+        assert!(matches!(mode(&["uptime", "--on", "web1", "--follow"]), RunMode::Exec { follow: true, .. }));
     }
 }
