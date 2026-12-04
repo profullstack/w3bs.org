@@ -1,5 +1,10 @@
 // One agent session, live: the terminal (xterm.js) over /api/fleet/agents/sessions/<id>/view,
 // the waiting question with its buttons, keys for a phone keyboard, and share links.
+//
+// Only a session started with `w3bs fleet run` has a terminal. A Claude Code session that
+// reports through hooks, or an agent asking through the MCP tool, has none: for those the
+// page says so and shows what it can do (its questions, its state) instead of an empty
+// black terminal nobody can type into.
 const data = JSON.parse(document.getElementById('session-data').textContent);
 const share = data.share;
 let session = data.session;
@@ -9,7 +14,10 @@ const promptBox = document.getElementById('session-prompt');
 const keysBox = document.getElementById('session-keys');
 const message = document.getElementById('session-message');
 const termEl = document.getElementById('session-term');
+const termWrap = document.getElementById('session-term-wrap');
+const aboutEl = document.getElementById('session-about');
 const enc = new TextEncoder();
+const hasTerminal = session.kind === 'run';
 
 async function call(path, { method, body } = {}) {
   method ??= body === undefined ? 'GET' : 'POST';
@@ -44,18 +52,81 @@ function showState() {
 }
 showState();
 
+// ------------------------------------------------------------------ no terminal
+
+const ago = (iso) => {
+  const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
+  if (!Number.isFinite(s)) return '';
+  if (s < 90) return 'just now';
+  if (s < 5400) return `${Math.round(s / 60)} minutes ago`;
+  if (s < 129600) return `${Math.round(s / 3600)} hours ago`;
+  return `${Math.round(s / 86400)} days ago`;
+};
+function showAbout() {
+  if (hasTerminal) return;
+  termWrap.hidden = true;
+  keysBox.hidden = true;
+  const waiting = (session.prompts ?? []).some((p) => p.status === 'open');
+  const claude = session.kind === 'claude';
+  const what = claude
+    ? `This is a Claude Code session on ${session.device}, reporting here through its hooks. It runs in its own window on that computer, so there is no terminal to show or type into from this page.`
+    : `This is an agent on ${session.device} that asks you questions through the W3BS MCP tool. It has no terminal to show.`;
+  const now =
+    {
+      working: waiting
+        ? 'It is waiting for your answer above.'
+        : 'It is working. Nothing needs you right now.',
+      needs_input: 'It is waiting for your answer above.',
+      finished: 'It has finished.',
+      failed: 'It stopped.',
+      lost: `It has not checked in since ${ago(session.seen_at ?? session.updated_at)}. It may have been closed.`,
+    }[session.status] ?? '';
+  const facts = [
+    session.cwd ? ['Folder', session.cwd] : null,
+    session.created_at ? ['Started', ago(session.created_at)] : null,
+    session.files_changed != null ? ['Files changed', String(session.files_changed)] : null,
+    session.summary ? ['Last note', session.summary] : null,
+  ].filter(Boolean);
+  aboutEl.replaceChildren(
+    el('p', { className: 'session-about-now', textContent: now }),
+    el('p', { textContent: what }),
+    claude
+      ? el('p', {}, [
+          'When it needs a permission or asks something, the question shows at the top of this page with buttons, and on your phone if notifications are on. To watch an agent and type into it from here, start it with ',
+          el('code', { textContent: 'w3bs fleet run claude' }),
+          ' instead.',
+        ])
+      : el('p', {
+          textContent:
+            'Its questions show at the top of this page with buttons, and on your phone if notifications are on.',
+        }),
+    facts.length
+      ? el(
+          'dl',
+          { className: 'session-facts' },
+          facts.flatMap(([k, v]) => [el('dt', { textContent: k }), el('dd', { textContent: v })]),
+        )
+      : null,
+  );
+  aboutEl.hidden = false;
+}
+
 // ------------------------------------------------------------------ terminal
 
-const term = new window.Terminal({
-  convertEol: false,
-  cursorBlink: false,
-  scrollback: 5000,
-  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-  fontSize: 13,
-  theme: { background: '#111111', foreground: '#e8e6df' },
-  disableStdin: true,
-});
+// Sessions with no terminal get a stand-in, so the socket code below stays one path.
+const term = !hasTerminal
+  ? { open() {}, write() {}, reset() {}, resize() {}, onData() {}, options: {} }
+  : new window.Terminal({
+      convertEol: false,
+      cursorBlink: false,
+      scrollback: 5000,
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+      fontSize: 13,
+      theme: { background: '#111111', foreground: '#e8e6df' },
+      disableStdin: true,
+    });
 term.open(termEl);
+showAbout();
 let cols = session.cols || 80;
 let rows = session.rows || 24;
 // The computer's terminal size wins; the font shrinks to fit the phone's width.
@@ -93,25 +164,29 @@ function connect() {
       cols = msg.cols || cols;
       rows = msg.rows || rows;
       fit();
-      keysBox.hidden = !canType;
+      keysBox.hidden = !canType || !hasTerminal;
       term.options.disableStdin = !canType;
-      message.textContent = msg.computer
-        ? ''
-        : 'The computer is not connected right now; showing what it last printed.';
+      // "Not connected" is about the terminal mirror; a hook session never has one.
+      message.textContent =
+        msg.computer || !hasTerminal
+          ? ''
+          : 'The computer is not connected right now; showing what it last printed.';
       showState();
       showPrompt();
+      showAbout();
     } else if (msg.type === 'size') {
       cols = msg.cols;
       rows = msg.rows;
       fit();
     } else if (msg.type === 'computer') {
-      message.textContent = msg.connected ? '' : 'The computer disconnected.';
+      if (hasTerminal) message.textContent = msg.connected ? '' : 'The computer disconnected.';
     } else if (msg.type === 'state') {
       if (msg.status) session.status = msg.status;
       if (msg.event === 'prompt' && msg.prompt) session.prompts = [msg.prompt];
       if (msg.event === 'answer' || msg.event === 'closed') session.prompts = [];
       showState();
       showPrompt();
+      showAbout();
     }
   };
   ws.onclose = (ev) => {
