@@ -507,10 +507,18 @@ pub struct Sink {
 /// `run_capture`, keeping `limits` = [stdout, stderr] bytes, copying each chunk to `sink` as
 /// it arrives and killing the process group when the sink's cancel switch flips.
 pub fn run_capture_with(program: &str, args: &[String], timeout: Duration, limits: [usize; 2], sink: Option<Sink>) -> Captured {
+    run_capture_env(program, args, timeout, limits, sink, None)
+}
+
+/// `run_capture_with` with PATH set to `path` for the child.
+pub fn run_capture_env(program: &str, args: &[String], timeout: Duration, limits: [usize; 2], sink: Option<Sink>, path: Option<&str>) -> Captured {
     use std::process::{Command, Stdio};
     use std::sync::{Arc, Mutex, mpsc};
     let mut cmd = Command::new(program);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(p) = path {
+        cmd.env("PATH", p);
+    }
     if let Some(h) = home().filter(|h| h.is_dir()) {
         cmd.current_dir(h);
     }
@@ -668,6 +676,40 @@ pub async fn pump_output(client: reqwest::Client, origin: String, key: String, i
     }
 }
 
+/// PATH for user tools when the agent runs as a service: systemd gives it only the system
+/// directories, while node (which diskpush's CLI needs) usually lives in a version manager.
+pub fn tool_path() -> String {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(h) = home() {
+        dirs.push(h.join(".local/bin"));
+        dirs.push(h.join(".local/share/mise/shims"));
+        dirs.push(h.join(".volta/bin"));
+        dirs.push(h.join(".asdf/shims"));
+        dirs.push(h.join(".bun/bin"));
+        // The newest node under mise and nvm, in case their shims are not set up.
+        for base in [h.join(".local/share/mise/installs/node"), h.join(".nvm/versions/node")] {
+            if let Ok(rd) = std::fs::read_dir(&base) {
+                let mut v: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path().join("bin"))).filter(|p| p.join("node").is_file()).collect();
+                v.sort_by_key(|p| {
+                    let name = p.parent().and_then(|x| x.file_name()).map(|n| n.to_string_lossy().trim_start_matches('v').to_owned()).unwrap_or_default();
+                    name.split('.').map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>()
+                });
+                if let Some(last) = v.pop() {
+                    dirs.push(last);
+                }
+            }
+        }
+    }
+    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    let mut all: Vec<String> = dirs.into_iter().filter(|d| d.is_dir()).map(|d| d.display().to_string()).collect();
+    if let Ok(p) = std::env::var("PATH") {
+        all.extend(p.split(':').map(str::to_owned));
+    }
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|d| !d.is_empty() && seen.insert(d.clone()));
+    all.join(":")
+}
+
 /// The diskpush binary: on PATH, or where its installer puts it.
 fn find_diskpush() -> Option<String> {
     if on_path("diskpush") {
@@ -737,7 +779,8 @@ pub fn clean_result(allow: bool, kind: &str, ids: &[String], exe: &str, sink: Op
         args.extend(["run".into(), "--apply".into(), "--ids".into(), ids.join(","), "--json".into()]);
         say(&format!("diskpush clean run --apply: {} safe item(s)", ids.len()));
     }
-    let c = run_capture_with(&dp, &args, CLEAN_TIMEOUT, [CLEAN_JSON_LIMIT, EXEC_OUTPUT_LIMIT], sink);
+    let path = tool_path();
+    let c = run_capture_env(&dp, &args, CLEAN_TIMEOUT, [CLEAN_JSON_LIMIT, EXEC_OUTPUT_LIMIT], sink, Some(&path));
     let parsed: Option<Value> = serde_json::from_str(c.stdout.trim()).ok();
     let (report, summary) = match (&parsed, kind) {
         (Some(v), "clean-report") => {
@@ -759,8 +802,10 @@ pub fn clean_result(allow: bool, kind: &str, ids: &[String], exe: &str, sink: Op
         "cancelled by the owner".to_owned()
     } else if c.timed_out {
         format!("timed out after {}s; killed", CLEAN_TIMEOUT.as_secs())
+    } else if report.is_none() && c.stderr.contains("node 24") {
+        "diskpush needs Node.js 24 or newer on this machine (for example: mise use -g node@24), then run the report again".to_owned()
     } else if report.is_none() {
-        format!("diskpush gave no report (exit {:?})", c.exit_code)
+        format!("diskpush gave no report (exit {})", c.exit_code.map(|c| c.to_string()).unwrap_or_else(|| "none".into()))
     } else {
         String::new()
     };
@@ -1753,6 +1798,17 @@ mod stream_tests {
         let v = clean_result(true, "clean-apply", &["--all".into()], "w3bs", None);
         assert_eq!(v["reason"], "no valid item ids to clean");
         assert_eq!(clean_result(true, "clean-apply", &[], "w3bs", None)["status"], "failed");
+    }
+
+    #[test]
+    fn tool_path_adds_user_tool_dirs_once() {
+        let p = tool_path();
+        let parts: Vec<&str> = p.split(':').collect();
+        let unique: std::collections::HashSet<&&str> = parts.iter().collect();
+        assert_eq!(unique.len(), parts.len());
+        if let Some(h) = home().filter(|h| h.join(".local/share/mise/shims").is_dir()) {
+            assert!(parts.contains(&h.join(".local/share/mise/shims").display().to_string().as_str()));
+        }
     }
 
     #[test]
