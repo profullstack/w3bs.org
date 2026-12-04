@@ -1,0 +1,85 @@
+{
+  "schema_version": "1.0",
+  "package": {
+    "id": "w3bs.org/w3bs",
+    "name": "w3bs",
+    "description": "w3bs: the W3BS command line (packages, resources and more)",
+    "license": "MIT OR Apache-2.0"
+  },
+  "release": {
+    "version": "0.1.26",
+    "channel": "stable",
+    "published_at": "2026-12-04T03:22:27Z"
+  },
+  "requirements": {
+    "capabilities": []
+  },
+  "artifacts": [
+    {
+      "platform": "x86_64-unknown-linux-gnu",
+      "target_path": "artifacts/w3bs/0.1.26/w3bs-0.1.26-x86_64-unknown-linux-gnu.tar.gz",
+      "format": "tar.gz",
+      "length": 6245598,
+      "sha256": "79f7da47b1caa55cea7d594603cbc5fa27d118325b3704340902aa870b6dbb1f",
+      "unpacked_size_limit": 67108864,
+      "commands": {
+        "w3bs": "bin/w3bs"
+      }
+    },
+    {
+      "platform": "aarch64-unknown-linux-gnu",
+      "target_path": "artifacts/w3bs/0.1.26/w3bs-0.1.26-aarch64-unknown-linux-gnu.tar.gz",
+      "format": "tar.gz",
+      "length": 5921637,
+      "sha256": "390804da1e4bab0ffc14a984c8c192ec831237f8b49df8345dba5be24056fd78",
+      "unpacked_size_limit": 67108864,
+      "commands": {
+        "w3bs": "bin/w3bs"
+      }
+    },
+    {
+      "platform": "x86_64-unknown-linux-musl",
+      "target_path": "artifacts/w3bs/0.1.26/w3bs-0.1.26-x86_64-unknown-linux-musl.tar.gz",
+      "format": "tar.gz",
+      "length": 6273916,
+      "sha256": "4a9fc4e94983c081bf63565c28d85c53f3e754fd5ac67f915d647e5c5af928eb",
+      "unpacked_size_limit": 67108864,
+      "commands": {
+        "w3bs": "bin/w3bs"
+      }
+    },
+    {
+      "platform": "aarch64-unknown-linux-musl",
+      "target_path": "artifacts/w3bs/0.1.26/w3bs-0.1.26-aarch64-unknown-linux-musl.tar.gz",
+      "format": "tar.gz",
+      "length": 5829527,
+      "sha256": "b5be5e3329a09ba6eb79537ad126c7a0a5e1f37a578f1f940fb834492564cb5c",
+      "unpacked_size_limit": 67108864,
+      "commands": {
+        "w3bs": "bin/w3bs"
+      }
+    },
+    {
+      "platform": "x86_64-apple-darwin",
+      "target_path": "artifacts/w3bs/0.1.26/w3bs-0.1.26-x86_64-apple-darwin.tar.gz",
+      "format": "tar.gz",
+      "length": 6221304,
+      "sha256": "9e1fd205af019d7869adc89497b8353e9c92c8602dc3d11c38e57e275f754d03",
+      "unpacked_size_limit": 67108864,
+      "commands": {
+        "w3bs": "bin/w3bs"
+      }
+    },
+    {
+      "platform": "aarch64-apple-darwin",
+      "target_path": "artifacts/w3bs/0.1.26/w3bs-0.1.26-aarch64-apple-darwin.tar.gz",
+      "format": "tar.gz",
+      "length": 5756713,
+      "sha256": "b35e19db98735308e282568c3279bd601ac516f3d3ef3e31dbcb2eae075b5ba7",
+      "unpacked_size_limit": 67108864,
+      "commands": {
+        "w3bs": "bin/w3bs"
+      }
+    }
+  ]
+}
