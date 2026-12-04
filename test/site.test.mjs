@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { AGENT_OFFERS } from '../src/fleet-agents.mjs';
 import assert from 'node:assert/strict';
 import { startServer } from '../src/server.mjs';
 import { openStore } from '../src/store.mjs';
@@ -62,7 +63,9 @@ test('pricing, terms and privacy exist, state the limits from the code and carry
     assert.match(pricing, new RegExp(`Machines per account</th><td>${FLEET_LIMITS.machines}<`));
     assert.match(pricing, /No uptime guarantee/);
     assert.match(pricing, /Latest report only/);
-    assert.ok(!/\$\d/.test(pricing), 'no prices: there is no paid plan');
+    // Fleet is free; the only prices are Fleet Agents Pro, from the code.
+    assert.match(pricing, /Fleet Agents plans/);
+    assert.match(pricing, new RegExp(`\\$${AGENT_OFFERS['pro-30'].amountUsd} for 30 days`));
     const privacy = await (await fetch(`${t.base}/privacy`)).text();
     assert.match(privacy, /Plain-language beta version/);
     assert.match(privacy, /Profullstack, Inc\./);

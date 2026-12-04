@@ -2,6 +2,7 @@
 //! manager is the first app, W3BS resources (the w3bs:// registry) the second.
 
 mod ab;
+mod agents;
 mod ask;
 mod auth;
 mod desktop;
@@ -12,6 +13,7 @@ mod os_setup;
 mod handler;
 mod link;
 mod publish;
+mod pty;
 mod screen;
 mod render;
 mod runner;
@@ -42,6 +44,11 @@ Apps:
              w3bs whoami / logout     show or end this machine's session
   fleet      w3bs fleet join <token>  add this machine to your fleet on w3bs.org/fleet
              w3bs fleet ls            your machines, online state and health
+             w3bs fleet run claude    run an AI agent (any command) here, mirrored to w3bs.org/fleet/agents:
+                                      your phone answers its questions with one tap
+             w3bs fleet claude on     Claude Code permission prompts to your phone (hooks)
+             w3bs fleet mcp           MCP server: ask_human, notify, list_sessions
+             w3bs fleet sessions      your agent sessions; w3bs fleet answer <id> yes
              w3bs fleet run <m> <a>   queue refresh, update or restart-desktop on a machine
              w3bs fleet run CMD --on all   run a shell command across your fleet
              w3bs fleet allow-exec on let w3bs.org/fleet run commands on this machine
@@ -706,25 +713,80 @@ enum FleetCmd {
         #[command(flatten)]
         a: Api,
     },
-    /// Queue an action on a machine (`run <machine> refresh|update|restart-desktop`), or run a
-    /// shell command across your fleet (`run "uptime" --on all` or `--on web1,db1`)
+    /// Run a program here (an AI agent: claude, codex, gemini, aider, or any command) in a
+    /// local terminal mirrored to w3bs.org/fleet/agents, where questions it asks get one-tap
+    /// answers from your phone: `w3bs fleet run claude`. Options go before the command.
+    ///
+    /// Also: `run "uptime" --on all|m1,m2` runs a shell command across your fleet, and
+    /// `run <machine> refresh|update|restart-desktop` queues an action on a machine.
     Run {
-        /// Machine name or id from `w3bs fleet ls`; with --on, the shell command (quote it)
-        target: String,
-        /// refresh | update | restart-desktop (without --on)
-        action: Option<String>,
-        /// Run TARGET as a shell command on these machines: all, or names or ids separated by
-        /// commas. Machines without the Run commands permission are reported as skipped
+        /// The command and its arguments (or, with --on, the shell command, quoted)
+        #[arg(required = true, num_args = 1.., trailing_var_arg = true, allow_hyphen_values = true, value_name = "COMMAND")]
+        command: Vec<String>,
+        /// Run the command as a shell command on these machines: all, or names or ids
+        /// separated by commas. Machines without the Run commands permission are skipped
         #[arg(long, value_name = "all|M1,M2")]
         on: Option<String>,
-        /// Seconds the command may run on each machine (1-600)
+        /// Seconds the command may run on each machine (1-600, with --on)
         #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=600))]
         timeout: u64,
-        /// Print the run id and return without waiting for the results
+        /// With --on: print the run id and return without waiting for the results
         #[arg(long)]
         no_wait: bool,
+        /// Name shown on w3bs.org/fleet/agents (default: the command line)
+        #[arg(long)]
+        title: Option<String>,
+        /// The phone may watch but not type or answer
+        #[arg(long)]
+        watch_only: bool,
+        /// Do not look for questions on screen (mirror only)
+        #[arg(long)]
+        no_prompts: bool,
         #[command(flatten)]
         a: Api,
+    },
+    /// Claude Code hooks: `on` routes Claude Code's permission requests to your phone (Allow,
+    /// Always allow, Deny) and reports when Claude stops and how many files changed; `off`
+    /// removes them. `away` (default) asks the phone first and waits --wait seconds before the
+    /// question comes back to the terminal; `here` keeps questions in the terminal and only
+    /// notifies you. No argument shows the setting.
+    Claude {
+        #[arg(value_parser = ["on", "off", "away", "here", "status"])]
+        action: Option<String>,
+        /// Seconds to wait for the phone before Claude Code asks in the terminal (10-3600)
+        #[arg(long)]
+        wait: Option<u64>,
+        #[command(flatten)]
+        a: Api,
+    },
+    /// MCP server on stdio with ask_human (asks you on your phone and waits), notify and
+    /// list_sessions: `claude mcp add w3bs-fleet -- w3bs fleet mcp`
+    Mcp {
+        #[command(flatten)]
+        a: Api,
+    },
+    /// Your AI agent sessions across your computers (w3bs.org/fleet/agents)
+    Sessions {
+        /// Only these: needs_input, working, finished, failed, lost
+        #[arg(long)]
+        status: Option<String>,
+        #[command(flatten)]
+        a: Api,
+    },
+    /// Answer a session's waiting question: a choice (its number, key or label) or text
+    Answer {
+        /// Session id from `w3bs fleet sessions`
+        session: String,
+        /// The answer
+        #[arg(required = true, num_args = 1.., trailing_var_arg = true)]
+        answer: Vec<String>,
+        #[command(flatten)]
+        a: Api,
+    },
+    /// Called by Claude Code hooks (see `w3bs fleet claude`)
+    #[command(hide = true)]
+    Hook {
+        event: String,
     },
     /// Recent command runs (who ran what, where, and how it went), or one run's output
     Runs {
@@ -1126,6 +1188,23 @@ fn main() {
         external(args, &out);
     }
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    // Claude Code hooks and the MCP server own stdout: no result rendering for them.
+    match &cli.cmd {
+        Cmd::Fleet(FleetCmd::Hook { event }) => std::process::exit(rt.block_on(agents::hook_main(event))),
+        Cmd::Fleet(FleetCmd::Mcp { a }) => {
+            let mut a = a.clone();
+            fleet_origin(&mut a);
+            let code = match auth::origin(a.api.as_deref()) {
+                Ok(origin) => rt.block_on(agents::mcp_main(&origin)),
+                Err(e) => {
+                    eprintln!("w3bs fleet mcp: {}", e.message);
+                    exit::USAGE
+                }
+            };
+            std::process::exit(code)
+        }
+        _ => {}
+    }
     let (op, res) = rt.block_on(run(cli));
     let res = res.unwrap_or_else(|e| w3bs_core::engine::failed(op, &e));
     if out.json {
@@ -1136,7 +1215,7 @@ fn main() {
     let mut code = res.result.exit_code();
     // `os setup --json` reports the script's own exit code as its exit code.
     // `fleet run --on` exits 1 unless every machine ran the command and it exited 0.
-    if matches!(res.operation.as_str(), "os.setup" | "fleet.exec" | "fleet.runs") && let Some(c) = res.data.get("exit_code").and_then(|c| c.as_i64()) {
+    if matches!(res.operation.as_str(), "os.setup" | "fleet.exec" | "fleet.runs" | "fleet.session") && let Some(c) = res.data.get("exit_code").and_then(|c| c.as_i64()) {
         code = c as i32;
     }
     if res.result == Overall::Ok && res.data.get("handoff").and_then(|h| h.as_bool()) == Some(true) {
@@ -1517,12 +1596,22 @@ async fn run_fleet(cmd: FleetCmd) -> (&'static str, w3bs_core::Result<OperationR
         FleetCmd::Status { config } => local("fleet.status", fleet::status(config.as_deref())),
         FleetCmd::Leave { config } => local("fleet.leave", fleet::leave(config.as_deref()).await),
         FleetCmd::Ls { a } => ("fleet.ls", account("fleet.ls", &a, |o| async move { fleet::ls(&o).await }).await),
-        FleetCmd::Run { target, action, on, timeout, no_wait, a } => match (on, action) {
-            (Some(on), None) => ("fleet.exec", account("fleet.exec", &a, |o| async move { fleet::run_command(&o, &target, &on, timeout, !no_wait).await }).await),
-            (Some(_), Some(_)) => ("fleet.exec", Err(w3bs_core::Error::usage("BAD_ARGUMENTS", "with --on, give only the command, quoted: w3bs fleet run \"uptime\" --on all"))),
-            (None, Some(action)) => ("fleet.run", account("fleet.run", &a, |o| async move { fleet::run_action(&o, &target, &action).await }).await),
-            (None, None) => ("fleet.run", Err(w3bs_core::Error::usage("MISSING_ACTION", "give an action (w3bs fleet run <machine> update) or run a command with --on (w3bs fleet run \"uptime\" --on all)"))),
+        FleetCmd::Run { command, on, timeout, no_wait, title, watch_only, no_prompts, mut a } => match run_mode(command, on, timeout, no_wait, &mut a) {
+            RunMode::Local(command) => {
+                fleet_origin(&mut a);
+                ("fleet.session", account("fleet.session", &a, |o| async move { pty::run(&o, pty::RunOpts { command, title, watch_only, no_prompts }).await }).await)
+            }
+            RunMode::Exec { command, on, timeout, wait } => ("fleet.exec", account("fleet.exec", &a, |o| async move { fleet::run_command(&o, &command, &on, timeout, wait).await }).await),
+            RunMode::Action { machine, action } => ("fleet.run", account("fleet.run", &a, |o| async move { fleet::run_action(&o, &machine, &action).await }).await),
+            RunMode::Bad(e) => ("fleet.exec", Err(e)),
         },
+        FleetCmd::Claude { action, wait, mut a } => {
+            fleet_origin(&mut a);
+            ("fleet.claude", account("fleet.claude", &a, |o| async move { agents::claude(&o, action.as_deref().unwrap_or("status"), wait) }).await)
+        }
+        FleetCmd::Sessions { status, a } => ("fleet.sessions", account("fleet.sessions", &a, |o| async move { agents::sessions(&o, status.as_deref()).await }).await),
+        FleetCmd::Answer { session, answer, a } => ("fleet.answer", account("fleet.answer", &a, |o| async move { agents::answer(&o, &session, &answer.join(" ")).await }).await),
+        FleetCmd::Mcp { .. } | FleetCmd::Hook { .. } => unreachable!("handled before the runtime's result rendering"),
         FleetCmd::Runs { id, a } => ("fleet.runs", account("fleet.runs", &a, |o| async move { fleet::runs(&o, id.as_deref()).await }).await),
         FleetCmd::AllowExec { state, config } => local("fleet.allow_exec", fleet::allow_exec_set(config.as_deref(), state.as_deref().map(|s| s == "on"))),
         FleetCmd::Rm { machine, a } => ("fleet.rm", account("fleet.rm", &a, |o| async move { fleet::rm(&o, &machine).await }).await),
@@ -1536,6 +1625,62 @@ async fn run_fleet(cmd: FleetCmd) -> (&'static str, w3bs_core::Result<OperationR
 }
 
 /// Run an account command against the resolved origin and wrap its data.
+enum RunMode {
+    Local(Vec<String>),
+    Exec { command: String, on: String, timeout: u64, wait: bool },
+    Action { machine: String, action: String },
+    Bad(w3bs_core::Error),
+}
+
+/// `fleet run` has three forms. `--on` (before or after the command) is a fleet-wide shell
+/// command; `<machine> refresh|update|restart-desktop` (when <machine> is not a program on
+/// PATH) queues an action; anything else is a local program mirrored to Fleet Agents.
+fn run_mode(mut command: Vec<String>, mut on: Option<String>, mut timeout: u64, mut no_wait: bool, a: &mut Api) -> RunMode {
+    // Options after the command land in `command` (trailing var arg); take back ours.
+    if on.is_some() || command.iter().any(|w| w == "--on" || w.starts_with("--on=")) {
+        let mut rest = Vec::new();
+        let mut it = command.into_iter();
+        while let Some(w) = it.next() {
+            match w.as_str() {
+                "--on" => on = it.next(),
+                "--timeout" => timeout = it.next().and_then(|t| t.parse().ok()).unwrap_or(timeout).clamp(1, 600),
+                "--no-wait" => no_wait = true,
+                "--api" => a.api = it.next(),
+                _ if w.starts_with("--on=") => on = Some(w[5..].to_owned()),
+                _ => rest.push(w),
+            }
+        }
+        return match (on, rest.len()) {
+            (Some(on), 1) => RunMode::Exec { command: rest.remove(0), on, timeout, wait: !no_wait },
+            _ => RunMode::Bad(w3bs_core::Error::usage("BAD_ARGUMENTS", "with --on, give only the command, quoted: w3bs fleet run \"uptime\" --on all")),
+        };
+    }
+    if command.len() == 2 && fleet::ACTIONS.contains(&command[1].as_str()) && !on_path(&command[0]) {
+        let action = command.pop().unwrap();
+        return RunMode::Action { machine: command.pop().unwrap(), action };
+    }
+    RunMode::Local(command)
+}
+
+/// Agent sessions go where this machine's fleet is, unless --api or $W3BS_API says otherwise.
+fn fleet_origin(a: &mut Api) {
+    if a.api.is_some() || std::env::var_os("W3BS_API").is_some() {
+        return;
+    }
+    if let Ok(path) = fleet::config_path(None)
+        && let Ok(Some(c)) = fleet::load_config(&path)
+    {
+        a.api = Some(c.origin);
+    }
+}
+
+fn on_path(program: &str) -> bool {
+    if program.contains('/') {
+        return std::path::Path::new(program).exists();
+    }
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file()))
+}
+
 async fn account<F, Fut>(op: &str, a: &Api, f: F) -> w3bs_core::Result<OperationResult>
 where
     F: FnOnce(String) -> Fut,
@@ -1779,4 +1924,29 @@ fn url_encode(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mode(words: &[&str]) -> RunMode {
+        let cli = Cli::try_parse_from([&["w3bs", "fleet", "run"][..], words].concat()).expect("parses");
+        let Cmd::Fleet(FleetCmd::Run { command, on, timeout, no_wait, mut a, .. }) = cli.cmd else { panic!("not fleet run") };
+        run_mode(command, on, timeout, no_wait, &mut a)
+    }
+
+    #[test]
+    fn fleet_run_forms() {
+        assert!(matches!(mode(&["claude"]), RunMode::Local(c) if c == ["claude"]));
+        assert!(matches!(mode(&["claude", "--resume", "-p", "hi"]), RunMode::Local(c) if c == ["claude", "--resume", "-p", "hi"]));
+        assert!(matches!(mode(&["--title", "x", "bash", "-c", "ls"]), RunMode::Local(c) if c == ["bash", "-c", "ls"]));
+        assert!(matches!(mode(&["uptime", "--on", "all"]), RunMode::Exec { command, on, timeout: 60, wait: true } if command == "uptime" && on == "all"));
+        assert!(matches!(mode(&["--on", "web1", "--timeout", "5", "df -h"]), RunMode::Exec { command, on, timeout: 5, .. } if command == "df -h" && on == "web1"));
+        assert!(matches!(mode(&["uptime", "--on", "all", "--no-wait"]), RunMode::Exec { wait: false, .. }));
+        assert!(matches!(mode(&["no-such-box-xyz", "update"]), RunMode::Action { machine, action } if machine == "no-such-box-xyz" && action == "update"));
+        // A real program with an "update" argument runs locally.
+        assert!(matches!(mode(&["sh", "update"]), RunMode::Local(_)));
+        assert!(matches!(mode(&["a", "b", "--on", "all"]), RunMode::Bad(_)));
+    }
 }

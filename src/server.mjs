@@ -16,6 +16,7 @@ import { descriptor } from '@profullstack/footer';
 import { createScanner } from './scan.mjs';
 import { mountAccounts, OPEN_CORS, bearerOf } from './auth-routes.mjs';
 import { mountFleet } from './fleet-routes.mjs';
+import { mountFleetAgents } from './fleet-agents-routes.mjs';
 import { mountDe } from './de-routes.mjs';
 import { mountSocial, socialConfig } from './social-routes.mjs';
 import { createMailer } from './mail.mjs';
@@ -58,6 +59,9 @@ export function createApp({
   // Sign in with CoinPay. Defaults to COINPAY_OAUTH_CLIENT_ID/_SECRET; tests pass
   // { clientId, clientSecret, base, fetch }.
   coinpay,
+  // Fleet Agents: { push: { keys, fetch, sent }, billing } for tests; defaults read
+  // VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY and COINPAY_API_KEY/COINPAY_WEBHOOK_SECRET.
+  fleetAgents,
 } = {}) {
   if (!store) throw new Error('createApp requires an opened store; use startServer or openStore.');
   const app = express();
@@ -119,7 +123,16 @@ export function createApp({
     }
     next();
   });
-  app.use(express.json({ limit: '256kb', strict: true }));
+  // CoinPay signs the raw body, so its webhook keeps a copy of it.
+  app.use(
+    express.json({
+      limit: '256kb',
+      strict: true,
+      verify: (req, _res, buf) => {
+        if (req.url?.startsWith('/api/v1/coinpay/webhook')) req.rawBody = buf.toString('utf8');
+      },
+    }),
+  );
   const token = (req) => /^Bearer (.+)$/.exec(req.headers.authorization || '')?.[1];
   const invoke = (req, name, args) =>
     dispatch(store, name, args, { token: token(req), publishToken });
@@ -358,6 +371,8 @@ export function createApp({
   app.locals.net = net;
   // WebSocket upgrades (fleet screens) skip Express; startServer hands them to this.
   app.locals.fleet = mountFleet(app, { store, origin, helpers, fleetbar });
+  // Fleet Agents: AI coding agents on your phone (src/fleet-agents-routes.mjs).
+  app.locals.agents = mountFleetAgents(app, { store, origin, helpers, ...(fleetAgents ?? {}) });
   mountSocial(app, { store, helpers, config: social, fetchImpl: socialFetch });
   mountAbTest(app, { store, origin, helpers });
   mountTasks(app, { store, origin, helpers });
@@ -605,7 +620,8 @@ export async function startServer(options = {}) {
   scanner?.start();
   const server = createServer({ requestTimeout: 30000, headersTimeout: 10000 }, app);
   server.on('upgrade', (req, socket, head) => {
-    if (!app.locals.fleet.upgrade(req, socket, head)) socket.destroy();
+    if (!app.locals.agents.upgrade(req, socket, head) && !app.locals.fleet.upgrade(req, socket, head))
+      socket.destroy();
   });
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -628,6 +644,7 @@ export async function startServer(options = {}) {
       scanner?.stop();
       app.locals.net.stop?.();
       app.locals.fleet.close();
+      app.locals.agents.close();
       await app.locals.training.close();
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));

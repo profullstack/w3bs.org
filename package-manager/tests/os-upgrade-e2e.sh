@@ -78,9 +78,12 @@ ok "upgrade v$FROM -> v$TO: alpine-release $rel, nothing left to upgrade, releas
 
 s=$(run w3bs os status --json)
 echo "$s" | jq -e --arg b "v$TO" '.data.alpine_branch == $b' >/dev/null || die "status after upgrade: $s"
-u2=$(run w3bs os upgrade --json)
-echo "$u2" | jq -e '.result == "ok" and .data.up_to_date == true' >/dev/null || die "second upgrade should be up to date: $u2"
-ok "status reports v$TO; a second upgrade is a no-op ($(echo "$u2" | jq -r .data.message))"
+# Up to date, unless Alpine has released a branch after $TO since this test was written
+# (then the next upgrade waits for approval, exit 3, and changes nothing).
+u2=$(run w3bs os upgrade --json) || true
+echo "$u2" | jq -e '(.result == "ok" and .data.up_to_date == true) or .result == "approval_required"' >/dev/null || die "second upgrade should be up to date or ask first: $u2"
+run grep -q "^ALPINE_BRANCH=v$TO$" /etc/w3bs-os-release || die "a second upgrade without --yes changed the branch"
+ok "status reports v$TO; a second upgrade changes nothing ($(echo "$u2" | jq -r '.data.message // .error.message'))"
 
 # update on the new branch
 p=$(run w3bs os update --yes --json) || die "update failed: $p"

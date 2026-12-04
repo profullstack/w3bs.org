@@ -986,7 +986,7 @@ export function createFleet(db, { events } = {}) {
     // For the screen relay: the machine behind an agent key, and an owner's machine.
     machineByKey: async (key) => {
       const row = await agentMachine(key);
-      return row && machineRow(row, [], await permissionMap(row));
+      return row && { ...machineRow(row, [], await permissionMap(row)), user_id: row.user_id };
     },
     ownedMachine: async (userId, id) => {
       const row = await owned(userId, id);

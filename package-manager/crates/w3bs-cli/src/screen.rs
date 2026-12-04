@@ -359,7 +359,7 @@ fn client_message(b: &[u8]) -> Result<Option<(usize, bool)>, String> {
 
 // ------------------------------------------------------------------ WebSockets
 
-type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+pub(crate) type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 fn ws_url(origin: &str, path: &str) -> String {
     let rest = origin.strip_prefix("https://").map(|r| format!("wss://{r}")).or_else(|| origin.strip_prefix("http://").map(|r| format!("ws://{r}")));
@@ -385,7 +385,7 @@ pub enum DialError {
     Other(String),
 }
 
-async fn dial(origin: &str, path: &str, key: &str) -> Result<Ws, DialError> {
+pub(crate) async fn dial(origin: &str, path: &str, key: &str) -> Result<Ws, DialError> {
     let mut req = ws_url(origin, path).into_client_request().map_err(|e| DialError::Other(e.to_string()))?;
     req.headers_mut().insert("authorization", format!("Bearer {key}").parse().map_err(|_| DialError::Other("bad agent key".into()))?);
     let connector = tls().map_err(DialError::Other)?;

@@ -597,7 +597,7 @@ fn user_unit_path() -> Option<PathBuf> {
 }
 
 /// This binary at a path that survives `w3bs update`: ~/.local/bin/w3bs when present.
-fn stable_exe() -> String {
+pub(crate) fn stable_exe() -> String {
     if let Some(p) = home().map(|h| h.join(".local/bin/w3bs")).filter(|p| p.exists()) {
         return p.display().to_string();
     }

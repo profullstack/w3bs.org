@@ -110,3 +110,7 @@ Keep Fleet free at the current 50 devices per account. Teams above that, longer 
 | F4    | Remote shell, alerts (email, desktop, smshub), bulk actions. Shipped: Run commands (bulk `sh -c` runs, audit)  |
 | F5    | Android agent in the W3BS app and built into W3BS Mobile; iOS companion app with what iOS allows               |
 | F6    | Apple MDM track for iPhone/iPad fleets (separate enrollment and Apple requirements)                            |
+
+## Fleet Agents
+
+AI coding agents on your phone (`w3bs fleet run`, `w3bs fleet claude on`, `w3bs fleet mcp`, w3bs.org/fleet/agents): see [fleet-agents.md](fleet-agents.md) and the [roadmap](fleet-agents-roadmap.md).
