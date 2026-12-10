@@ -220,7 +220,7 @@ impl AtSpi {
 
     fn extents(c: &Connection, o: &Obj, coord: u32) -> Option<Rect> {
         let (x, y, w, h): (i32, i32, i32, i32) = Self::get(c, o, "org.a11y.atspi.Component", "GetExtents", &(coord,)).ok()?;
-        (w > 0 && h > 0 && x > i32::MIN && y > i32::MIN).then(|| Rect { x: x as f64, y: y as f64, width: w as f64, height: h as f64 })
+        (w > 0 && h > 0 && x > i32::MIN && y > i32::MIN).then_some(Rect { x: x as f64, y: y as f64, width: w as f64, height: h as f64 })
     }
 
     fn actions(c: &Connection, o: &Obj) -> Vec<String> {
@@ -359,7 +359,7 @@ impl AtSpi {
             if at == *frame {
                 return Ok(());
             }
-            let parent: (String, OwnedObjectPath) = Self::prop::<OwnedValue>(c, &at, ACC, "Parent").and_then(|v| <(String, OwnedObjectPath)>::try_from(v).map_err(|e| zbus::Error::Variant(e.into()))).map_err(gone)?;
+            let parent: (String, OwnedObjectPath) = Self::prop::<OwnedValue>(c, &at, ACC, "Parent").and_then(|v| <(String, OwnedObjectPath)>::try_from(v).map_err(zbus::Error::Variant)).map_err(gone)?;
             match Obj::from(parent) {
                 Some(p) if p.path != ROOT && p != at => at = p,
                 _ if at.bus == frame.bus && Self::is_popup(c, &at) => return Ok(()),

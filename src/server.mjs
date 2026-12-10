@@ -486,7 +486,7 @@ export function createApp({
     return res
       .type('application/xml')
       .send(
-        `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${['/', '/pricing', '/packages', '/packages/publish', '/specs', '/browse', '/net', '/search', '/prompts', '/devices', '/desktop', '/de', '/training', '/training/liquid-agent', '/tasks', '/workflows', '/os', '/os/mobile', '/ab-testing', '/social', '/governance', '/developers', '/signup', '/terms', '/privacy'].map((path) => `<url><loc>${origin}${path}</loc></url>`).join('')}</urlset>`,
+        `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${['/', '/pricing', '/packages', '/packages/publish', '/specs', '/browse', '/net', '/search', '/prompts', '/devices', '/desktop', '/desktop/agent.md', '/de', '/training', '/training/liquid-agent', '/tasks', '/workflows', '/os', '/os/mobile', '/ab-testing', '/social', '/governance', '/developers', '/signup', '/terms', '/privacy'].map((path) => `<url><loc>${origin}${path}</loc></url>`).join('')}</urlset>`,
       );
   });
   app.get('/docs/:file', (req, res) => {
@@ -508,6 +508,26 @@ export function createApp({
       res.type(type).set('Cache-Control', 'public, max-age=300').send(readFileSync(path));
     });
   }
+  // What an agent reads to set itself up: how to connect, then the guide the binary carries.
+  app.get('/desktop/agent.md', (_req, res) => {
+    const path = resolve(ROOT, 'desktop/crates/w3bs-desktop/assets/agent-guide.md');
+    if (!existsSync(path)) throw new W3bsError('NOT_FOUND', 'Guide not published yet.', 404);
+    const guide = readFileSync(path, 'utf8').replace(/^---[\s\S]*?\n---\n+/, '');
+    res
+      .type('text/markdown')
+      .set('Cache-Control', 'public, max-age=300')
+      .send(`# Set up the W3BS desktop layer
+
+You are an agent on a person's computer. This lets you read and operate their desktop applications, with their permission.
+
+1. Is it here? \`w3bs desktop --version\` (or \`w3bs-desktop --version\`). You need 0.10.0 or newer.
+2. If not, ask the person before installing. Linux and macOS: \`curl -fsSL https://w3bs.org/desktop/install.sh | sh\`. Windows PowerShell: \`irm https://w3bs.org/desktop/install.ps1 | iex\`
+3. Ask the person to register you and switch access on. Both are theirs to do: \`w3bs desktop agents add NAME --preset broad\` lets you act, \`--preset observe\` only look. Then the tray icon, Enable. Never do either yourself.
+4. Connect over MCP if you can. Claude Code: \`claude mcp add w3bs-desktop -- w3bs desktop mcp serve --stdio --agent NAME\`. Or use the shell commands below.
+5. Keep this: \`w3bs desktop guide\` prints it any time.
+
+${guide}`);
+  });
   // W3BS DE: installer, file manifest and files (w3bs.org/de).
   mountDe(app);
   // W3BS Training installers (the recorder in the desktop layer hands recordings to it).

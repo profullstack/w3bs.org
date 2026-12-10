@@ -444,6 +444,7 @@ impl Broker {
 
     /// Everything an act needs before it touches anything. `names` are what a policy may list in
     /// `approval_required_for` to have a person approve this first.
+    #[allow(clippy::too_many_arguments)]
     fn ui_act_gate(&self, p: &Principal, pol: &Policy, task: &str, gen0: u64, names: &[&str], target: &str, canonical: Value, summary: String) -> Result<()> {
         self.checkpoint(p, task, gen0)?;
         if let Some(why) = self.adapter.safety_interlock() {
@@ -634,7 +635,7 @@ impl Broker {
         let gen0 = self.require_enabled()?;
         let pol = self.require_cap(p, Capability::Windows)?;
         let mut v: Vec<_> = self.adapter.apps()?.into_iter().filter(|a| pol.allows_app(&a.id)).collect();
-        v.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        v.sort_by_key(|a| a.name.to_lowercase());
         self.still_valid(gen0)?;
         Ok(v)
     }
