@@ -30,6 +30,11 @@ jobs:
         env:
           CHROME: google-chrome
           W3BS_DESKTOP_BIN: target/release/w3bs-desktop
+      # Elements over AT-SPI: the built binary drives a real GTK and a real Qt application.
+      - run: sh tests/rig/accessibility.sh
+        env:
+          DOCKER: '1'
+          W3BS_DESKTOP_BIN: target/release/w3bs-desktop
       - uses: actions/upload-artifact@v4
         with:
           name: w3bs-desktop-linux-x86_64-unsigned

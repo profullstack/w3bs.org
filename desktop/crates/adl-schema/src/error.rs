@@ -68,6 +68,16 @@ impl AdlError {
         self.details = details;
         self
     }
+    /// Whether doing the same again makes sense: `no` (change something first), `later`,
+    /// `observe` (look again, then act on what you see) or `check_first` (it may have happened).
+    pub fn retry(&self) -> &'static str {
+        match self.code {
+            ErrorCode::Busy | ErrorCode::ApprovalRequired => "later",
+            ErrorCode::TargetStale | ErrorCode::NotFound => "observe",
+            ErrorCode::OutcomeUnknown | ErrorCode::Internal | ErrorCode::Cancelled => "check_first",
+            _ => "no",
+        }
+    }
     pub fn disabled() -> Self {
         Self::new(ErrorCode::Disabled, "agent access is disabled")
     }

@@ -39,6 +39,7 @@ pub fn make_adapter(kind: AdapterKind) -> Result<Arc<dyn Adapter>> {
         Arc::new(p)
     };
     Ok(match kind {
+        AdapterKind::Accessibility => Arc::new(adl_linux::atspi::AccessibilityAdapter::new()?),
         AdapterKind::Mock => Arc::new(adl_broker::mock::MockDesktop::new()),
         AdapterKind::Native => return Err(AdlError::unsupported("`native` is the Windows/macOS backend; on Linux use auto, portal or vela")),
         AdapterKind::Vela => Arc::new(vela()?),

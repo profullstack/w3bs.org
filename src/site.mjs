@@ -443,6 +443,16 @@ const desktopArchitecture = `Claude Code / OpenCode / Codex / compatible clients
 Native tray/panel/menu-bar control
                        |
           Separate human-management channel`;
+const DESKTOP_AGENT_PROMPT = 'Set up the W3BS desktop layer for yourself by reading https://w3bs.org/desktop/agent.md';
+const DESKTOP_AGENT_EXAMPLE = `$ w3bs desktop ui snapshot --app kate -i
+@e3 menu "File"
+@e7 textbox "Name" editable
+@e9 checkbox "Wrap lines"
+@e12 button "Save"
+
+$ printf 'notes' | w3bs desktop ui fill @e7 --stdin
+$ w3bs desktop ui click @e12
+$ w3bs desktop ui wait --role dialog --name "Saved"`;
 const DESKTOP_INSTALL = 'curl -fsSL https://w3bs.org/desktop/install.sh | sh';
 const DESKTOP_INSTALL_WIN = 'irm https://w3bs.org/desktop/install.ps1 | iex';
 const DESKTOP_W3BS = 'w3bs install agentic-desktop-layer';
@@ -603,6 +613,7 @@ ${e(DESKTOP_INSTALL)}</code></pre><div class="terminal-result"><button class="sm
     .join(
       '',
     )}</ol><aside class="callout"><strong>Screenshots on Linux.</strong><p>Desktops ask before an app may take screenshots. Allow it in your privacy settings, or run <code>flatpak permission-set screenshot screenshot "" yes</code>. Without it, screenshot requests are refused instead of popping up a dialog in the middle of agent work.</p></aside></section>
+  <section class="section" id="agents" aria-labelledby="agents-title"><div class="section-heading"><div><div class="eyebrow">FOR YOUR AGENT</div><h2 id="agents-title">Paste one line.</h2></div><p>Your agent reads a window as a short list, then presses buttons and fills fields by reference. No pixel guessing. It works today with Linux apps that publish accessibility information, which includes most GTK and Qt apps.</p></div><div class="identity-line"><code>${e(DESKTOP_AGENT_PROMPT)}</code><button class="small-button" type="button" data-copy="${e(DESKTOP_AGENT_PROMPT)}">Copy</button></div><figure class="architecture"><pre>${e(DESKTOP_AGENT_EXAMPLE)}</pre></figure><p>Your switch still decides. Looking needs your grant, acting also needs the one for mouse or keyboard, and password fields can be neither read nor filled. <a class="inline-link" href="/desktop/agent.md">Everything it can do</a>.</p></section>
   <section class="section desktop-demo" aria-labelledby="demo-title"><div class="section-heading"><div><div class="eyebrow">THE NATIVE CONTROL</div><h2 id="demo-title">One switch.<br>Always in reach.</h2></div><p>Access starts Disabled after install, login, restart or a crash. Enabling needs a human. Disabling works at any time and stops everything the layer mediates. The tray menu starts with Open control panel…, a local app with the same switch plus approvals, agents and permissions, tasks and activity. This is what it looks like.</p></div>${shots}</section>
   <section class="section"><div class="section-heading"><div><div class="eyebrow">WHAT IT DOES</div><h2>Real input.<br>Real limits.</h2></div><p>Agents need an observe, act, observe loop. They also need a human who can see what is happening and stop it.</p></div><div class="principle-grid"><article><span class="card-index">01 / MOUSE AND KEYBOARD</span><h3>The core, not an add-on.</h3><p>OS-level pointer and keyboard input: move, click, drag, scroll, hover, type, shortcuts and explicit key and button holds. Every coordinate names its space, and stale screenshots are rejected.</p></article><article><span class="card-index">02 / YOUR AGENTS</span><h3>The tools you already use.</h3><p>Claude Code, OpenCode and Codex connect through a local stdio MCP server. The same capability model backs the CLI and the local API. No cloud service sits in the middle.</p></article><article><span class="card-index">03 / YOUR SWITCH</span><h3>Stop means stop.</h3><p>Disable closes the authorization gate first, revokes the input lease, cancels queued work, closes capture streams and releases any keys the layer is holding.</p></article></div></section>
   <section class="section"><div class="section-heading"><div><div class="eyebrow">PLATFORMS</div><h2>KDE and GNOME first.<br><em>Then everywhere.</em></h2></div><p>These are targets, not compatibility claims. A platform is certified only when the full mouse, keyboard and stop workflow passes on it.</p></div><div class="table-wrap"><table class="platform-table"><caption class="sr-only">Platform delivery order</caption><thead><tr><th scope="col">Priority</th><th scope="col">Platform</th><th scope="col">Human control</th><th scope="col">Status</th></tr></thead><tbody>${desktopPlatforms.map(([priority, platform, control, status]) => `<tr><td>${priority}</td><th scope="row">${platform}</th><td>${control}</td><td>${pill(status)}</td></tr>`).join('')}</tbody></table></div><p class="table-note">Wayland first on KDE and GNOME, with X11 tested where the desktop still supports it. Vela support is a clean-room adapter built from public interface facts. No Vela code is used.</p></section>

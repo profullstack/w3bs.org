@@ -8,12 +8,14 @@ pub mod input;
 pub mod keys;
 pub mod model;
 pub mod rpc;
+pub mod ui;
 
 pub use coords::{DisplayInfo, Point, Rect, Rotation, Space};
 pub use error::{AdlError, ErrorCode, Result};
 pub use input::{Action, Axis, Button, InputBatch, Target};
 pub use keys::{Key, KeyCombo, Modifier};
 pub use model::*;
+pub use ui::*;
 
 /// Version of every schema in this crate.
 pub const SCHEMA_VERSION: u32 = 1;

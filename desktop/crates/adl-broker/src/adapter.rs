@@ -4,7 +4,7 @@
 //! authorization, leases, coordinate validation, chunking and cancellation live in the broker,
 //! so a new platform cannot accidentally weaken the safety model.
 
-use adl_schema::{AccessNode, Action, Axis, Button, CapabilityReport, Key, Layout, Result, WindowInfo};
+use adl_schema::{AppInfo, UiLimits, UiOp, WindowOp, AdlError, AccessNode, Action, Axis, Button, CapabilityReport, Key, Layout, Result, WindowInfo};
 
 /// One primitive input event, in desktop logical coordinates.
 #[derive(Clone, Debug, PartialEq)]
@@ -58,7 +58,38 @@ pub enum SessionEvent {
     AdapterFailed(String),
 }
 
+/// A window's accessibility tree, read and driven element by element. Handles are the adapter's
+/// own; the broker re-reads the element behind one before every use, so an adapter only has to
+/// fail (`target_stale`) when the handle no longer leads to an element of that window.
+pub trait UiBackend: Send + Sync {
+    /// The tree under `root` (a handle), or the whole window, and whether all of it was read.
+    fn tree(&self, window: &WindowInfo, root: Option<&str>, limits: &UiLimits) -> Result<(AccessNode, bool)>;
+    /// One element, without its children.
+    fn node(&self, window: &WindowInfo, handle: &str) -> Result<AccessNode>;
+    /// Do one thing to one element. Must not synthesize pointer or keyboard input.
+    fn act(&self, window: &WindowInfo, handle: &str, op: &UiOp) -> Result<()>;
+}
+
 pub trait Adapter: Send + Sync {
+    /// The element-level backend, when this platform has one.
+    fn ui(&self) -> Option<&dyn UiBackend> {
+        None
+    }
+    fn window_op(&self, _window: &WindowInfo, op: &WindowOp) -> Result<()> {
+        Err(AdlError::unsupported(format!("this backend cannot {} windows", op.name())))
+    }
+    fn apps(&self) -> Result<Vec<AppInfo>> {
+        Err(AdlError::unsupported("this backend cannot list applications"))
+    }
+    fn launch(&self, _app: &AppInfo) -> Result<()> {
+        Err(AdlError::unsupported("this backend cannot start applications"))
+    }
+    fn clipboard_read(&self) -> Result<String> {
+        Err(AdlError::unsupported("this backend cannot read the clipboard"))
+    }
+    fn clipboard_write(&self, _text: &str) -> Result<()> {
+        Err(AdlError::unsupported("this backend cannot write the clipboard"))
+    }
     /// Stable backend identity, e.g. `mock`, `linux-portal`, `windows-uia`.
     fn name(&self) -> String;
     fn capabilities(&self) -> Vec<CapabilityReport>;

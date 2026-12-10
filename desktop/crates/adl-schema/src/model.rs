@@ -110,6 +110,10 @@ pub struct AccessNode {
     pub states: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<AccessNode>,
+    /// The platform's own identity for the element, when it has one (a UIA runtime id, an
+    /// accessible id). Compared, never parsed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -127,6 +131,9 @@ pub struct Screenshot {
     #[serde(flatten)]
     pub meta: CaptureMeta,
     pub png_base64: String,
+    /// The elements boxed on a labelled screenshot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<crate::ui::UiElement>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -257,6 +257,31 @@ fn png_size(png: &[u8]) -> Option<(u32, u32)> {
 }
 
 impl Adapter for VelaAdapter {
+    #[cfg(feature = "dbus")]
+    fn ui(&self) -> Option<&dyn adl_broker::UiBackend> {
+        Some(crate::atspi::shared())
+    }
+
+    #[cfg(feature = "dbus")]
+    fn apps(&self) -> Result<Vec<AppInfo>> {
+        crate::session::apps()
+    }
+
+    #[cfg(feature = "dbus")]
+    fn launch(&self, app: &AppInfo) -> Result<()> {
+        crate::session::launch(app)
+    }
+
+    #[cfg(feature = "dbus")]
+    fn clipboard_read(&self) -> Result<String> {
+        crate::session::clipboard_read()
+    }
+
+    #[cfg(feature = "dbus")]
+    fn clipboard_write(&self, text: &str) -> Result<()> {
+        crate::session::clipboard_write(text)
+    }
+
     fn name(&self) -> String {
         "linux-vela".into()
     }
@@ -271,10 +296,10 @@ impl Adapter for VelaAdapter {
             rep(Capability::ScreenCapture, Availability::Degraded, "captures through vela-screen-dump; the magnifier, if on, is visible in captures", &[]),
             rep(Capability::Pointer, Availability::Unsupported, no_input, &[]),
             rep(Capability::Keyboard, Availability::Unsupported, no_input, &[]),
-            rep(Capability::Accessibility, Availability::Unsupported, "Vela has no AT-SPI bridge; the shared AT-SPI adapter will read apps' own trees", &[]),
-            rep(Capability::ClipboardRead, Availability::Unsupported, "not implemented", &[]),
-            rep(Capability::ClipboardWrite, Availability::Unsupported, "not implemented", &[]),
         ]
+        .into_iter()
+        .chain(crate::shared_capabilities())
+        .collect()
     }
 
     fn begin(&self) -> Result<()> {

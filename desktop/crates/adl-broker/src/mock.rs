@@ -5,7 +5,7 @@
 //! fractional scaling. Windows have a z-order so occlusion can be tested, and every emitted
 //! event is recorded.
 
-use crate::adapter::{Adapter, InputEvent, PixelRect, SessionEvent, StreamPixels};
+use crate::adapter::{Adapter, InputEvent, PixelRect, SessionEvent, StreamPixels, UiBackend};
 use adl_schema::*;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -38,6 +38,13 @@ struct State {
     stream_seq: u64,
     /// Painted pixel rectangles on top of the uniform 0xe0 grey, per display.
     paint: Vec<(String, PixelRect, u8)>,
+    /// Element handles asked to do something, with the operation.
+    ui_acts: Vec<(String, String)>,
+    ui_checked: BTreeSet<String>,
+    /// Handles that no longer lead anywhere, and ones that now hold something else.
+    ui_gone: BTreeSet<String>,
+    ui_renamed: std::collections::HashMap<String, String>,
+    clipboard: String,
 }
 
 pub struct MockDesktop {
@@ -152,6 +159,22 @@ impl MockDesktop {
         let s = self.lock();
         (s.stream_running, s.stream_starts)
     }
+    /// (handle, operation) of every element act so far.
+    pub fn ui_acts(&self) -> Vec<(String, String)> {
+        self.lock().ui_acts.clone()
+    }
+    /// The element behind a handle disappears.
+    pub fn ui_remove(&self, handle: &str) {
+        self.lock().ui_gone.insert(handle.into());
+    }
+    /// The application reuses a handle for another element.
+    pub fn ui_rename(&self, handle: &str, name: &str) {
+        self.lock().ui_renamed.insert(handle.into(), name.into());
+    }
+    pub fn add_window(&self, id: &str, app: &str, title: &str) {
+        let w = win(id, app, title, rect(300.0, 300.0, 400.0, 300.0), "DP-1", false);
+        self.lock().windows.push(w);
+    }
     /// Paint a rectangle of one display (pixels) and, like a compositor, send a new frame.
     pub fn paint(&self, display: &str, r: PixelRect, value: u8) {
         let mut s = self.lock();
@@ -168,7 +191,91 @@ fn button_name(b: Button) -> String {
     format!("{b:?}").to_lowercase()
 }
 
+fn subtree(n: &AccessNode, handle: &str) -> Option<AccessNode> {
+    if n.handle == handle {
+        return Some(n.clone());
+    }
+    n.children.iter().find_map(|c| subtree(c, handle))
+}
+
+impl UiBackend for MockDesktop {
+    fn tree(&self, w: &WindowInfo, root: Option<&str>, _: &UiLimits) -> Result<(AccessNode, bool)> {
+        let t = self.inspect(&w.id)?;
+        let t = match root {
+            Some(h) => subtree(&t, h).ok_or_else(|| AdlError::stale("the element is gone"))?,
+            None => t,
+        };
+        Ok((t, true))
+    }
+
+    fn node(&self, w: &WindowInfo, handle: &str) -> Result<AccessNode> {
+        let (mut n, _) = self.tree(w, Some(handle), &UiLimits::default())?;
+        n.children.clear();
+        Ok(n)
+    }
+
+    fn act(&self, w: &WindowInfo, handle: &str, op: &UiOp) -> Result<()> {
+        let mut s = self.lock();
+        s.ui_acts.push((handle.into(), op.name().into()));
+        match op {
+            UiOp::SetText { text } => drop(s.typed.insert(w.id.clone(), text.clone())),
+            UiOp::Toggle => {
+                if !s.ui_checked.remove(&w.id) {
+                    s.ui_checked.insert(w.id.clone());
+                }
+            }
+            UiOp::SetValue { .. } => return Err(AdlError::unsupported("not a value")),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
 impl Adapter for MockDesktop {
+    fn ui(&self) -> Option<&dyn UiBackend> {
+        Some(self)
+    }
+
+    fn window_op(&self, w: &WindowInfo, op: &WindowOp) -> Result<()> {
+        if *op == WindowOp::Focus {
+            self.focus(&w.id);
+            return Ok(());
+        }
+        let mut s = self.lock();
+        let i = s.windows.iter().position(|x| x.id == w.id).ok_or_else(|| AdlError::not_found("no window"))?;
+        match op {
+            WindowOp::Close => drop(s.windows.remove(i)),
+            WindowOp::Move { x, y } => {
+                let b = s.windows[i].bounds.unwrap();
+                s.windows[i].bounds = Some(rect(*x, *y, b.width, b.height));
+            }
+            WindowOp::Resize { width, height } => {
+                let b = s.windows[i].bounds.unwrap();
+                s.windows[i].bounds = Some(rect(b.x, b.y, *width, *height));
+            }
+            _ => return Err(AdlError::unsupported("the mock does not do that")),
+        }
+        Ok(())
+    }
+
+    fn apps(&self) -> Result<Vec<AppInfo>> {
+        Ok(vec![AppInfo { id: "org.kde.kcalc".into(), name: "KCalc".into() }, AppInfo { id: "org.kde.kate".into(), name: "Kate".into() }])
+    }
+
+    fn launch(&self, app: &AppInfo) -> Result<()> {
+        self.add_window(&format!("w-{}", app.id), &app.id, &app.name);
+        Ok(())
+    }
+
+    fn clipboard_read(&self) -> Result<String> {
+        Ok(self.lock().clipboard.clone())
+    }
+
+    fn clipboard_write(&self, text: &str) -> Result<()> {
+        self.lock().clipboard = text.into();
+        Ok(())
+    }
+
     fn name(&self) -> String {
         "mock".into()
     }
@@ -183,7 +290,10 @@ impl Adapter for MockDesktop {
             r(Capability::Windows, feats(&["window_at", "focus"])),
             r(Capability::Accessibility, BTreeSet::new()),
         ];
-        for c in [Capability::ClipboardRead, Capability::ClipboardWrite, Capability::Browser, Capability::Files, Capability::Email, Capability::Calendar] {
+        for c in [Capability::ClipboardRead, Capability::ClipboardWrite] {
+            out.push(r(c, BTreeSet::new()));
+        }
+        for c in [Capability::Browser, Capability::Files, Capability::Email, Capability::Calendar] {
             out.push(CapabilityReport { capability: c, availability: Availability::Unsupported, backend: "mock".into(), reason: "not implemented by the mock adapter".into(), features: BTreeSet::new() });
         }
         out
@@ -227,15 +337,32 @@ impl Adapter for MockDesktop {
         let b = w.bounds.unwrap();
         let node = |h: &str, role: &str, name: &str, r: Rect, actions: &[&str]| AccessNode {
             handle: format!("{window}/{h}"), role: role.into(), name: name.into(), value: None, bounds: Some(r),
-            actions: actions.iter().map(|s| s.to_string()).collect(), states: vec![], children: vec![],
+            actions: actions.iter().map(|s| s.to_string()).collect(), states: vec![], children: vec![], native_id: None,
         };
         Ok(AccessNode {
             handle: format!("{window}/root"), role: "frame".into(), name: w.title.clone(), value: None, bounds: Some(b),
-            actions: vec![], states: if w.focused { vec!["active".into()] } else { vec![] },
+            actions: vec![], native_id: None, states: if w.focused { vec!["active".into()] } else { vec![] },
             children: vec![
                 node("save", "push button", "Save", rect(b.x + 10.0, b.y + 10.0, 60.0, 24.0), &["press"]),
                 AccessNode { value: s.typed.get(window).cloned(), ..node("text", "text", "Document", rect(b.x + 10.0, b.y + 50.0, b.width - 20.0, b.height - 60.0), &["focus"]) },
-            ],
+                AccessNode {
+                    children: vec![
+                        AccessNode { states: if s.ui_checked.contains(window) { vec!["checked".into()] } else { vec![] }, ..node("wrap", "check box", "Wrap lines", rect(b.x + 80.0, b.y + 10.0, 60.0, 24.0), &["toggle"]) },
+                        AccessNode { value: Some("hunter2".into()), states: vec!["protected".into(), "editable".into()], ..node("pw", "password text", "Password", rect(b.x + 150.0, b.y + 10.0, 60.0, 24.0), &[]) },
+                        AccessNode { states: vec!["disabled".into()], ..node("print", "push button", "Print", rect(b.x + 220.0, b.y + 10.0, 60.0, 24.0), &["press"]) },
+                    ],
+                    ..node("box", "filler", "", rect(b.x, b.y, b.width, 40.0), &[])
+                },
+            ]
+            .into_iter()
+            .filter(|n| !s.ui_gone.contains(&n.handle))
+            .map(|mut n| {
+                if let Some(new) = s.ui_renamed.get(&n.handle) {
+                    n.name = new.clone();
+                }
+                n
+            })
+            .collect(),
         })
     }
 

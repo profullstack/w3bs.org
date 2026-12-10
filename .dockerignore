@@ -10,6 +10,7 @@
 !catalog/**
 !registry/**
 !desktop/packaging/**
+!desktop/crates/w3bs-desktop/assets/**
 !de/**
 !training/**
 !os/vm/**

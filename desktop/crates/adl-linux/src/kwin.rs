@@ -174,6 +174,10 @@ pub trait KWinSource: Send + Sync {
     fn snapshot(&self) -> Result<KWinSnapshot>;
     /// Raise and focus a window by id. `Ok(false)` when KWin has no such window.
     fn activate(&self, id: &str) -> Result<bool>;
+    /// Close, minimize, maximize, restore, move or resize a window by id. `Ok(false)` as above.
+    fn window_op(&self, _id: &str, op: &WindowOp) -> Result<bool> {
+        Err(AdlError::unsupported(format!("cannot {} windows here", op.name())))
+    }
 }
 
 /// Snapshot script. `ADL_*` constants are prepended per query.
@@ -223,6 +227,28 @@ const ACTIVATE_JS: &str = r#"
         ok = !!workspace.activeWindow && wid(workspace.activeWindow) === ADL_TARGET;
     }
     callDBus(ADL_SERVICE, ADL_PATH, ADL_IFACE, "Report", ADL_NONCE, JSON.stringify({ found: found, activated: ok }));
+})();
+"#;
+
+/// Window operations; `ADL_TARGET` is the window id, `ADL_OP` a [`WindowOp`] as JSON.
+const WINDOW_OP_JS: &str = r#"
+(function () {
+    function wid(w) { return String(w.internalId).replace(/[{}]/g, ""); }
+    var list = workspace.stackingOrder || workspace.windowList(), found = false, op = JSON.parse(ADL_OP);
+    for (var i = 0; i < list.length; i++) {
+        var w = list[i];
+        if (!w || wid(w) !== ADL_TARGET) continue;
+        found = true;
+        var g = w.frameGeometry;
+        if (op.op === "close") w.closeWindow();
+        else if (op.op === "minimize") w.minimized = true;
+        else if (op.op === "maximize") { w.minimized = false; w.setMaximize(true, true); }
+        else if (op.op === "restore") { if (w.minimized) w.minimized = false; else w.setMaximize(false, false); }
+        else if (op.op === "move") { w.setMaximize(false, false); w.frameGeometry = { x: op.x, y: op.y, width: g.width, height: g.height }; }
+        else if (op.op === "resize") { w.setMaximize(false, false); w.frameGeometry = { x: g.x, y: g.y, width: op.width, height: op.height }; }
+        break;
+    }
+    callDBus(ADL_SERVICE, ADL_PATH, ADL_IFACE, "Report", ADL_NONCE, JSON.stringify({ found: found }));
 })();
 "#;
 
@@ -349,6 +375,12 @@ impl KWinSource for KWinScripts {
         }
         Ok(r.found)
     }
+
+    fn window_op(&self, id: &str, op: &WindowOp) -> Result<bool> {
+        let r = self.run(WINDOW_OP_JS, &[("ADL_TARGET", id), ("ADL_OP", &serde_json::to_string(op).unwrap())])?;
+        let v: serde_json::Value = serde_json::from_str(&r).map_err(|e| AdlError::internal(format!("unexpected KWin window report: {e}")))?;
+        Ok(v["found"] == true)
+    }
 }
 
 /// Cached window state from a [`KWinSource`].
@@ -407,6 +439,17 @@ impl KWinObserver {
     }
 }
 
+impl KWinObserver {
+    pub fn window_op(&self, window: &str, op: &WindowOp) -> Result<()> {
+        let found = self.source.window_op(window, op);
+        self.invalidate();
+        if !found? {
+            return Err(AdlError::not_found(format!("no window {window}")));
+        }
+        Ok(())
+    }
+}
+
 /// An input/capture adapter (the portal backend) with window data from KWin.
 pub struct WithKWin<A: Adapter> {
     input: A,
@@ -436,6 +479,33 @@ impl<A: Adapter> WithKWin<A> {
 }
 
 impl<A: Adapter> Adapter for WithKWin<A> {
+    fn ui(&self) -> Option<&dyn adl_broker::UiBackend> {
+        self.input.ui()
+    }
+
+    fn window_op(&self, w: &WindowInfo, op: &WindowOp) -> Result<()> {
+        match op {
+            WindowOp::Focus => self.kwin.activate(&w.id),
+            op => self.kwin.window_op(&w.id, op),
+        }
+    }
+
+    fn apps(&self) -> Result<Vec<AppInfo>> {
+        self.input.apps()
+    }
+
+    fn launch(&self, app: &AppInfo) -> Result<()> {
+        self.input.launch(app)
+    }
+
+    fn clipboard_read(&self) -> Result<String> {
+        self.input.clipboard_read()
+    }
+
+    fn clipboard_write(&self, text: &str) -> Result<()> {
+        self.input.clipboard_write(text)
+    }
+
     fn name(&self) -> String {
         format!("{}+kwin", self.input.name())
     }
