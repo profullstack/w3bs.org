@@ -11,10 +11,14 @@
 //! - [`gnome`]: the same window data on GNOME Shell from the W3BS Shell extension;
 //!   [`gnome::WithGnome`] pairs it with the portal backend.
 //! - [`logind`]: lock, VT switch and suspend events from systemd-logind.
+//! - [`atspi`]: what is inside applications' windows, for every backend above.
+//! - [`session`]: installed applications and the clipboard.
 //! - [`keymap`]: portable keys to evdev codes and keysyms.
 //! - [`xkb`]: which characters Mutter can type, from the compositor's live keymap.
 //! - [`screensaver`]: lock events from the desktop's ScreenSaver service (no logind needed).
 
+#[cfg(feature = "dbus")]
+pub mod atspi;
 pub mod hyprland;
 pub mod keymap;
 #[cfg(feature = "dbus")]
@@ -27,8 +31,22 @@ pub mod logind;
 pub mod pipewire;
 #[cfg(feature = "dbus")]
 pub mod portal;
+#[cfg(feature = "dbus")]
+pub mod session;
 pub mod vela;
 pub mod wl;
 pub mod xkb;
 #[cfg(feature = "dbus")]
 pub mod screensaver;
+
+/// What [`atspi`] and [`session`] add to any backend.
+fn shared_capabilities() -> Vec<adl_schema::CapabilityReport> {
+    #[cfg(feature = "dbus")]
+    {
+        let mut v = vec![atspi::shared().capability()];
+        v.extend(session::clipboard_capabilities());
+        v
+    }
+    #[cfg(not(feature = "dbus"))]
+    vec![]
+}

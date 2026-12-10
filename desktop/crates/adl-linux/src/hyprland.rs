@@ -687,6 +687,31 @@ impl HyprlandAdapter {
 }
 
 impl Adapter for HyprlandAdapter {
+    #[cfg(feature = "dbus")]
+    fn ui(&self) -> Option<&dyn adl_broker::UiBackend> {
+        Some(crate::atspi::shared())
+    }
+
+    #[cfg(feature = "dbus")]
+    fn apps(&self) -> Result<Vec<AppInfo>> {
+        crate::session::apps()
+    }
+
+    #[cfg(feature = "dbus")]
+    fn launch(&self, app: &AppInfo) -> Result<()> {
+        crate::session::launch(app)
+    }
+
+    #[cfg(feature = "dbus")]
+    fn clipboard_read(&self) -> Result<String> {
+        crate::session::clipboard_read()
+    }
+
+    #[cfg(feature = "dbus")]
+    fn clipboard_write(&self, text: &str) -> Result<()> {
+        crate::session::clipboard_write(text)
+    }
+
     fn name(&self) -> String {
         BACKEND.into()
     }
@@ -705,10 +730,10 @@ impl Adapter for HyprlandAdapter {
             rep(Capability::Keyboard, Availability::Available, "keyboard takeover is not detectable on this backend", &["unicode_text", "generated_keymap"]),
             capture,
             rep(Capability::Windows, Availability::Available, "", &["window_at", "focus", "geometry"]),
-            rep(Capability::Accessibility, Availability::Unsupported, "the AT-SPI adapter is not implemented yet", &[]),
-            rep(Capability::ClipboardRead, Availability::Unsupported, "not implemented", &[]),
-            rep(Capability::ClipboardWrite, Availability::Unsupported, "not implemented", &[]),
         ]
+        .into_iter()
+        .chain(crate::shared_capabilities())
+        .collect()
     }
 
     fn begin(&self) -> Result<()> {

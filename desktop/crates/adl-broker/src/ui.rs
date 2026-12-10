@@ -97,6 +97,15 @@ fn has(n: &AccessNode, state: &str) -> bool {
     n.states.iter().any(|s| s == state)
 }
 
+/// Whatever an adapter reports, a password's value goes no further than this.
+pub(crate) fn redact(n: &mut AccessNode) {
+    if has(n, "protected") {
+        n.value = None;
+        n.children.clear();
+    }
+    n.children.iter_mut().for_each(redact);
+}
+
 fn clean(s: &str, max: usize) -> String {
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if s.chars().count() <= max { s } else { format!("{}…", s.chars().take(max).collect::<String>()) }
@@ -277,11 +286,13 @@ impl Broker {
     }
 
     fn ui_tree(&self, w: &WindowInfo, root: Option<&str>) -> Result<(AccessNode, bool)> {
-        match self.adapter.ui() {
-            Some(ui) => ui.tree(w, root, &UiLimits::default()),
-            None if root.is_none() => Ok((self.adapter.inspect(&w.id)?, true)),
-            None => self.ui_backend().map(|_| unreachable!()),
-        }
+        let (mut t, complete) = match (self.adapter.ui(), root) {
+            (Some(ui), _) => ui.tree(w, root, &UiLimits::default())?,
+            (None, None) => (self.adapter.inspect(&w.id)?, true),
+            (None, Some(_)) => return self.ui_backend().map(|_| unreachable!()),
+        };
+        redact(&mut t);
+        Ok((t, complete))
     }
 
     /// Read what a scope covers: the window, its tree, and whether all of it was read.
@@ -303,7 +314,8 @@ impl Broker {
         let k = self.ui_refs(&p.agent, |r| r.known.get(&id).cloned()).ok_or_else(|| stale("no such reference (they are cleared whenever access is stopped)".into()))?;
         let w = self.adapter.windows()?.into_iter().find(|w| w.id == k.window).ok_or_else(|| stale("its window is gone".into()))?;
         self.ui_allowed(pol, &w)?;
-        let n = self.ui_backend()?.node(&w, &k.handle).map_err(|e| if matches!(e.code, ErrorCode::TargetStale | ErrorCode::NotFound) { stale(e.message) } else { e })?;
+        let mut n = self.ui_backend()?.node(&w, &k.handle).map_err(|e| if matches!(e.code, ErrorCode::TargetStale | ErrorCode::NotFound) { stale(e.message) } else { e })?;
+        redact(&mut n);
         let role = portable_role(&n.role);
         if role != k.role || n.name != k.name || n.native_id != k.native_id {
             return Err(stale(format!("it was {} {:?} and that place now holds something else", k.role, clean(&k.name, 40))));
@@ -314,7 +326,7 @@ impl Broker {
     fn ui_element(&self, p: &Principal, w: &WindowInfo, n: &AccessNode) -> UiElement {
         let role = portable_role(&n.role);
         let id = self.ui_refs(&p.agent, |r| r.give(&w.id, n, &role));
-        UiElement { reference: format!("@e{id}"), window: w.id.clone(), role, name: n.name.clone(), value: n.value.clone().filter(|_| !has(n, "protected")), states: n.states.clone(), actions: n.actions.clone(), bounds: n.bounds }
+        UiElement { reference: format!("@e{id}"), window: w.id.clone(), role, name: n.name.clone(), value: n.value.clone(), states: n.states.clone(), actions: n.actions.clone(), bounds: n.bounds }
     }
 
     fn ui_gate(&self, p: &Principal) -> Result<(u64, Policy)> {
@@ -350,7 +362,7 @@ impl Broker {
         let mut total = 0;
         let mut stack = vec![tree];
         while let Some(n) = stack.pop() {
-            let value = n.value.as_deref().filter(|_| !has(n, "protected"));
+            let value = n.value.as_deref();
             if s.matches(&portable_role(&n.role), &n.name, value, &n.states) {
                 total += 1;
                 if found.len() < limit {
@@ -401,7 +413,7 @@ impl Broker {
             } else if let Some(r) = &q.reference {
                 match self.ui_resolve(p, &pol, r) {
                     Ok((w, _, n)) => {
-                        let value = n.value.as_deref().filter(|_| !has(&n, "protected"));
+                        let value = n.value.as_deref();
                         (q.selector.matches(&portable_role(&n.role), &n.name, value, &n.states), json!(self.ui_element(p, &w, &n)))
                     }
                     Err(e) if e.code == ErrorCode::TargetStale && q.gone => (false, Value::Null),
@@ -520,7 +532,10 @@ impl Broker {
                 }
                 self.still_valid(gen0)?;
                 // Read it back: what is it now, and did the thing asked for happen?
-                let after = self.ui_backend()?.node(&w, &k.handle).ok();
+                let after = self.ui_backend()?.node(&w, &k.handle).ok().map(|mut a| {
+                    redact(&mut a);
+                    a
+                });
                 let verified = after.as_ref().and_then(|a| match &uop {
                     UiOp::Toggle if op == "check" => Some(has(a, "checked")),
                     UiOp::Toggle if op == "uncheck" => Some(!has(a, "checked")),
@@ -562,7 +577,10 @@ impl Broker {
                 if r.outcome != Outcome::Completed {
                     return Err(r.error.unwrap_or_else(|| AdlError::new(ErrorCode::OutcomeUnknown, "the input did not complete")));
                 }
-                let after = self.ui_backend()?.node(&w, &k.handle).ok();
+                let after = self.ui_backend()?.node(&w, &k.handle).ok().map(|mut a| {
+                    redact(&mut a);
+                    a
+                });
                 json!({"ref": reference, "op": op, "verified": null, "element": after.map(|a| self.ui_element(p, &w, &a))})
             }
         };

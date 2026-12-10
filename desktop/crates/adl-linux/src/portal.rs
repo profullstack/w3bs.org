@@ -269,6 +269,26 @@ fn crop(png_bytes: &[u8], bbox: Rect, d: &Rect) -> Result<(Vec<u8>, u32, u32)> {
 }
 
 impl Adapter for PortalAdapter {
+    fn ui(&self) -> Option<&dyn adl_broker::UiBackend> {
+        Some(crate::atspi::shared())
+    }
+
+    fn apps(&self) -> Result<Vec<AppInfo>> {
+        crate::session::apps()
+    }
+
+    fn launch(&self, app: &AppInfo) -> Result<()> {
+        crate::session::launch(app)
+    }
+
+    fn clipboard_read(&self) -> Result<String> {
+        crate::session::clipboard_read()
+    }
+
+    fn clipboard_write(&self, text: &str) -> Result<()> {
+        crate::session::clipboard_write(text)
+    }
+
     fn name(&self) -> String {
         "linux-portal".into()
     }
@@ -287,13 +307,15 @@ impl Adapter for PortalAdapter {
             features: f.iter().map(|s| s.to_string()).collect(),
         };
         let un = |c, r: &str| CapabilityReport { capability: c, availability: Availability::Unsupported, backend: "linux-portal".into(), reason: r.into(), features: BTreeSet::new() };
-        vec![
+        let mut caps = vec![
             input(DEVICE_POINTER, Capability::Pointer, &["absolute_motion", "relative_motion", "button.back", "button.forward", "scroll.horizontal"]),
             input(DEVICE_KEYBOARD, Capability::Keyboard, &["keysym_text"]),
             CapabilityReport { capability: Capability::ScreenCapture, availability: Availability::Degraded, backend: "linux-portal".into(), reason: "Screenshot portal capture, cropped per monitor; the screenshot's pixel scale is chosen by the compositor".into(), features: BTreeSet::new() },
             un(Capability::Windows, &self.windows_note),
-            un(Capability::Accessibility, "AT-SPI adapter not implemented yet"),
-        ]
+            crate::atspi::shared().capability(),
+        ];
+        caps.extend(crate::session::clipboard_capabilities());
+        caps
     }
 
     fn begin(&self) -> Result<()> {

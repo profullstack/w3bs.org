@@ -785,10 +785,11 @@ impl Broker {
         if !pol.allows_app(&w.app_id) {
             return Err(AdlError::denied(format!("{} is not in this agent's application grant", w.app_id)));
         }
-        let node = match self.adapter.ui() {
+        let mut node = match self.adapter.ui() {
             Some(ui) => ui.tree(&w, None, &UiLimits::default())?.0,
             None => self.adapter.inspect(window)?,
         };
+        crate::ui::redact(&mut node);
         let lg = self.adapter.layout()?.generation;
         self.still_valid(gen0)?;
         self.audit.log("inspect", Some(&p.agent), None, "allowed", "completed", json!({"app": w.app_id}));

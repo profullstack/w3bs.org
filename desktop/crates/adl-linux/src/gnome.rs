@@ -458,6 +458,33 @@ impl<A: Adapter> WithGnome<A> {
 }
 
 impl<A: Adapter> Adapter for WithGnome<A> {
+    fn ui(&self) -> Option<&dyn adl_broker::UiBackend> {
+        self.input.ui()
+    }
+
+    fn window_op(&self, w: &WindowInfo, op: &WindowOp) -> Result<()> {
+        match op {
+            WindowOp::Focus => self.shell.activate(&w.id),
+            op => Err(AdlError::unsupported(format!("the GNOME backend cannot {} windows yet", op.name()))),
+        }
+    }
+
+    fn apps(&self) -> Result<Vec<AppInfo>> {
+        self.input.apps()
+    }
+
+    fn launch(&self, app: &AppInfo) -> Result<()> {
+        self.input.launch(app)
+    }
+
+    fn clipboard_read(&self) -> Result<String> {
+        self.input.clipboard_read()
+    }
+
+    fn clipboard_write(&self, text: &str) -> Result<()> {
+        self.input.clipboard_write(text)
+    }
+
     fn name(&self) -> String {
         format!("{}+gnome", self.input.name())
     }

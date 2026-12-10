@@ -45,7 +45,8 @@ Non-desktop instances (containers, VMs, CI) with nobody at the screen start the 
 `w3bs desktop daemon --enabled-by-default` instead: Enabled from startup, no native control.
 
 Exit codes: 0 ok, 1 operation failed or outcome unknown, 2 invalid request, 3 human approval
-required, 4 disabled or blocked, 5 busy (another agent holds the input lease).
+required, 4 disabled or blocked, 5 busy (another agent holds the input lease), 6 the element or window changed
+since it was seen (look again).
 
 Docs: https://w3bs.org/desktop";
 
@@ -71,6 +72,8 @@ enum AdapterKind {
     Portal,
     /// Windows (UI Automation + SendInput) or macOS (Accessibility + CGEvent) native backend
     Native,
+    /// Linux: only the accessibility bus. Read and act on elements, start apps; no pointer, keys or screenshots. For containers and CI (Xvfb is enough)
+    Accessibility,
     /// Deterministic fake desktop for tests and demos
     Mock,
 }
@@ -181,9 +184,28 @@ enum Cmd {
         #[command(flatten)]
         auth: AgentAuth,
     },
-    /// List windows (agent)
+    /// Windows: list, focus, close, minimize, maximize, restore, move, resize (agent)
     #[command(subcommand)]
     Windows(WindowsCmd),
+    /// Native applications by element: read a window as text, press and fill by reference (agent)
+    #[command(subcommand)]
+    Ui(UiCmd),
+    /// Installed applications: list, launch (agent)
+    #[command(subcommand)]
+    Apps(AppsCmd),
+    /// Clipboard text: get, set (agent; needs its own grant, see `agents add --grant`)
+    #[command(subcommand)]
+    Clipboard(ClipboardCmd),
+    /// (agent) Run any MCP tool by name, e.g. `call ui_snapshot '{"app":"kate"}'`; `-` reads the JSON from stdin
+    Call {
+        tool: String,
+        #[arg(default_value = "{}")]
+        args: String,
+        #[command(flatten)]
+        auth: AgentAuth,
+    },
+    /// Print the guide for agents (a skill file: save it as SKILL.md, or let your agent read it here)
+    Guide,
     /// Accessibility tree of a window (agent)
     Inspect {
         #[arg(long)]
@@ -351,6 +373,9 @@ enum AgentsCmd {
         /// Action kinds or `input` that need per-request approval, e.g. type, shortcut
         #[arg(long = "approve-for")]
         approve_for: Vec<String>,
+        /// Also grant something no preset includes, e.g. clipboard_read, clipboard_write; repeatable
+        #[arg(long = "grant")]
+        grants: Vec<String>,
         /// Grant expiry in hours
         #[arg(long)]
         hours: Option<u64>,
@@ -366,6 +391,9 @@ enum AgentsCmd {
         policy: String,
         #[arg(long = "app")]
         apps: Vec<String>,
+        /// Also grant something no preset includes, e.g. clipboard_read, clipboard_write; repeatable
+        #[arg(long = "grant")]
+        grants: Vec<String>,
     },
     Revoke { agent: String },
     Remove { agent: String },
@@ -507,6 +535,376 @@ enum WindowsCmd {
         #[command(flatten)]
         auth: AgentAuth,
     },
+    Focus(OnWindow),
+    /// Ask it to close, as its close button does
+    Close(OnWindow),
+    Minimize(OnWindow),
+    Maximize(OnWindow),
+    Restore(OnWindow),
+    Move {
+        #[arg(long, allow_hyphen_values = true)]
+        x: f64,
+        #[arg(long, allow_hyphen_values = true)]
+        y: f64,
+        #[command(flatten)]
+        on: OnWindow,
+    },
+    Resize {
+        #[arg(long)]
+        width: f64,
+        #[arg(long)]
+        height: f64,
+        #[command(flatten)]
+        on: OnWindow,
+    },
+}
+
+#[derive(Args, Clone)]
+struct OnWindow {
+    /// Window id (`windows list`); default: the focused window
+    #[arg(long)]
+    window: Option<String>,
+    /// Or an application id or window title, when that leaves one window
+    #[arg(long, conflicts_with = "window")]
+    app: Option<String>,
+    #[command(flatten)]
+    auth: AgentAuth,
+}
+
+#[derive(Args, Clone)]
+struct InWindow {
+    #[command(flatten)]
+    on: OnWindow,
+    /// Only the part under this reference
+    #[arg(long)]
+    root: Option<String>,
+}
+
+#[derive(Args, Clone)]
+struct Pick {
+    /// button, textbox, checkbox, menuitem, ...
+    #[arg(long)]
+    role: Option<String>,
+    /// The element's name contains this
+    #[arg(long)]
+    name: Option<String>,
+    /// Its name or value contains this
+    #[arg(long)]
+    text: Option<String>,
+    /// It is checked, selected, expanded, focused, disabled, ... (`!checked` for not)
+    #[arg(long)]
+    state: Option<String>,
+    /// Equal, not just contained
+    #[arg(long)]
+    exact: bool,
+}
+
+#[derive(Args, Clone)]
+struct OnRef {
+    /// Element reference, e.g. @e12
+    #[arg(value_name = "REF")]
+    reference: String,
+    #[command(flatten)]
+    auth: AgentAuth,
+}
+
+#[derive(Args, Clone)]
+struct TextIn {
+    /// Read the text from a file (text is never taken from arguments)
+    #[arg(long, conflicts_with = "stdin")]
+    from_file: Option<PathBuf>,
+    /// Read the text from standard input
+    #[arg(long)]
+    stdin: bool,
+}
+
+impl TextIn {
+    fn read(&self) -> Result<String> {
+        match (&self.from_file, self.stdin) {
+            (Some(f), _) => std::fs::read_to_string(f).map_err(|e| AdlError::invalid(format!("{}: {e}", f.display()))),
+            (None, true) => {
+                let mut s = String::new();
+                std::io::stdin().read_to_string(&mut s).map_err(|e| AdlError::invalid(e.to_string()))?;
+                Ok(s)
+            }
+            (None, false) => Err(AdlError::invalid("pass --from-file PATH or --stdin; text is never taken from arguments")),
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum UiCmd {
+    /// Read a window as an outline of elements with references
+    Snapshot {
+        /// Only elements that can be acted on
+        #[arg(long, short)]
+        interactive: bool,
+        #[arg(long)]
+        depth: Option<usize>,
+        #[arg(long)]
+        max_lines: Option<usize>,
+        /// Add each element's rectangle
+        #[arg(long)]
+        bounds: bool,
+        #[command(flatten)]
+        at: InWindow,
+    },
+    /// Find elements by role, name, text or state
+    Find {
+        #[command(flatten)]
+        pick: Pick,
+        #[arg(long)]
+        limit: Option<usize>,
+        #[command(flatten)]
+        at: InWindow,
+    },
+    /// One element now, or one thing about it (name, value, role, states, actions, bounds)
+    Get {
+        #[command(flatten)]
+        on: OnRef,
+        #[arg(long, value_parser = ["name", "value", "role", "states", "actions", "bounds", "window"])]
+        field: Option<String>,
+    },
+    /// Is the element checked, focused, ...? Prints true or false; exit code 1 for false
+    Is {
+        #[arg(value_name = "REF")]
+        reference: String,
+        /// enabled, checked, selected, expanded, focused, ... or any of them with ! in front
+        state: String,
+        #[command(flatten)]
+        auth: AgentAuth,
+    },
+    /// Wait for an element, an element's state, or a window; exit code 1 when time runs out
+    Wait {
+        #[command(flatten)]
+        pick: Pick,
+        /// Wait for this element to have --state
+        #[arg(long = "ref")]
+        reference: Option<String>,
+        /// Wait until it is gone instead
+        #[arg(long)]
+        gone: bool,
+        /// Wait for a window whose title contains this
+        #[arg(long)]
+        window_title: Option<String>,
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        #[command(flatten)]
+        at: InWindow,
+    },
+    /// Press it through its accessibility action (--pointer: with the real mouse)
+    Click {
+        #[arg(long)]
+        pointer: bool,
+        #[command(flatten)]
+        on: OnRef,
+    },
+    /// Replace a field's text
+    Fill {
+        #[command(flatten)]
+        on: OnRef,
+        #[command(flatten)]
+        text: TextIn,
+    },
+    /// Focus it and type with the real keyboard
+    Type {
+        #[command(flatten)]
+        on: OnRef,
+        #[command(flatten)]
+        text: TextIn,
+    },
+    /// Focus it and press a key, e.g. Enter or Ctrl+A
+    Press {
+        #[command(flatten)]
+        on: OnRef,
+        key: String,
+    },
+    Clear(OnRef),
+    Focus(OnRef),
+    Toggle(OnRef),
+    Check(OnRef),
+    Uncheck(OnRef),
+    Select(OnRef),
+    Expand(OnRef),
+    Collapse(OnRef),
+    /// Bring it into view
+    ScrollTo(OnRef),
+    /// Turn the wheel over it (positive is down)
+    Scroll {
+        #[command(flatten)]
+        on: OnRef,
+        #[arg(long, default_value_t = 3, allow_hyphen_values = true)]
+        steps: i32,
+    },
+    /// Set a slider or number box
+    SetValue {
+        #[command(flatten)]
+        on: OnRef,
+        #[arg(allow_hyphen_values = true)]
+        value: f64,
+    },
+    DoubleClick(OnRef),
+    RightClick(OnRef),
+    Hover(OnRef),
+    /// Run several tool calls from a JSON array on stdin or in a file; stops at the first failure
+    Batch {
+        #[arg(long)]
+        from_file: Option<PathBuf>,
+        #[command(flatten)]
+        auth: AgentAuth,
+    },
+}
+
+#[derive(Subcommand)]
+enum AppsCmd {
+    List {
+        #[command(flatten)]
+        auth: AgentAuth,
+    },
+    /// Start an application by id or name and wait for its window
+    Launch {
+        app: String,
+        #[command(flatten)]
+        auth: AgentAuth,
+    },
+}
+
+#[derive(Subcommand)]
+enum ClipboardCmd {
+    Get {
+        #[command(flatten)]
+        auth: AgentAuth,
+    },
+    Set {
+        #[command(flatten)]
+        text: TextIn,
+        #[command(flatten)]
+        auth: AgentAuth,
+    },
+}
+
+/// A CLI command that is one MCP tool call: its name, arguments and who makes it.
+type ToolCall = (&'static str, Value, AgentAuth);
+
+/// An object without its empty fields.
+fn compact(mut v: Value) -> Value {
+    if let Some(o) = v.as_object_mut() {
+        o.retain(|_, v| !v.is_null() && *v != json!(false));
+    }
+    v
+}
+
+fn on_window(on: &OnWindow, mut v: Value) -> Value {
+    v["window"] = json!(on.window);
+    v["app"] = json!(on.app);
+    compact(v)
+}
+
+fn in_window(at: &InWindow, mut v: Value) -> Value {
+    v["root"] = json!(at.root);
+    on_window(&at.on, v)
+}
+
+fn picked(p: &Pick, mut v: Value) -> Value {
+    v["role"] = json!(p.role);
+    v["name"] = json!(p.name);
+    v["text"] = json!(p.text);
+    v["state"] = json!(p.state);
+    v["exact"] = json!(p.exact);
+    v
+}
+
+fn ui_call(c: &UiCmd) -> Result<ToolCall> {
+    let act = |on: &OnRef, op: &str, mut v: Value| {
+        v["ref"] = json!(on.reference);
+        v["op"] = json!(op);
+        Ok(("ui_act", v, on.auth.clone()))
+    };
+    let none = || json!({});
+    match c {
+        UiCmd::Snapshot { interactive, depth, max_lines, bounds, at } => Ok(("ui_snapshot", in_window(at, json!({"interactive": interactive, "depth": depth, "max_lines": max_lines, "bounds": bounds})), at.on.auth.clone())),
+        UiCmd::Find { pick, limit, at } => Ok(("ui_find", in_window(at, picked(pick, json!({"limit": limit}))), at.on.auth.clone())),
+        UiCmd::Get { on, .. } => Ok(("ui_get", json!({"ref": on.reference}), on.auth.clone())),
+        UiCmd::Is { reference, auth, .. } => Ok(("ui_get", json!({"ref": reference}), auth.clone())),
+        UiCmd::Wait { pick, reference, gone, window_title, timeout_ms, at } => Ok(("ui_wait", in_window(at, picked(pick, json!({"ref": reference, "gone": gone, "window_title": window_title, "timeout_ms": timeout_ms}))), at.on.auth.clone())),
+        UiCmd::Click { pointer, on } => act(on, if *pointer { "pointer_click" } else { "press" }, none()),
+        UiCmd::Fill { on, text } => act(on, "set_text", json!({"text": text.read()?})),
+        UiCmd::Type { on, text } => act(on, "type", json!({"text": text.read()?})),
+        UiCmd::Press { on, key } => act(on, "press_key", json!({"key": key})),
+        UiCmd::Clear(on) => act(on, "clear", none()),
+        UiCmd::Focus(on) => act(on, "focus", none()),
+        UiCmd::Toggle(on) => act(on, "toggle", none()),
+        UiCmd::Check(on) => act(on, "check", none()),
+        UiCmd::Uncheck(on) => act(on, "uncheck", none()),
+        UiCmd::Select(on) => act(on, "select", none()),
+        UiCmd::Expand(on) => act(on, "expand", none()),
+        UiCmd::Collapse(on) => act(on, "collapse", none()),
+        UiCmd::ScrollTo(on) => act(on, "scroll_to", none()),
+        UiCmd::Scroll { on, steps } => act(on, "scroll", json!({"steps": steps})),
+        UiCmd::SetValue { on, value } => act(on, "set_value", json!({"value": value})),
+        UiCmd::DoubleClick(on) => act(on, "double_click", none()),
+        UiCmd::RightClick(on) => act(on, "right_click", none()),
+        UiCmd::Hover(on) => act(on, "hover", none()),
+        UiCmd::Batch { from_file, auth } => {
+            let text = TextIn { from_file: from_file.clone(), stdin: true }.read()?;
+            let steps: Value = serde_json::from_str(&text).map_err(|e| AdlError::invalid(format!("a batch is a JSON array of {{tool, args}}: {e}")))?;
+            Ok(("desktop_batch", json!({"steps": steps}), auth.clone()))
+        }
+    }
+}
+
+fn window_call(c: &WindowsCmd) -> Option<ToolCall> {
+    let on = |on: &OnWindow, v: Value| Some(("window_act", on_window(on, v), on.auth.clone()));
+    match c {
+        WindowsCmd::List { .. } => None,
+        WindowsCmd::Focus(w) => on(w, json!({"op": "focus"})),
+        WindowsCmd::Close(w) => on(w, json!({"op": "close"})),
+        WindowsCmd::Minimize(w) => on(w, json!({"op": "minimize"})),
+        WindowsCmd::Maximize(w) => on(w, json!({"op": "maximize"})),
+        WindowsCmd::Restore(w) => on(w, json!({"op": "restore"})),
+        WindowsCmd::Move { x, y, on: w } => on(w, json!({"op": "move", "x": x, "y": y})),
+        WindowsCmd::Resize { width, height, on: w } => on(w, json!({"op": "resize", "width": width, "height": height})),
+    }
+}
+
+/// Run one tool for a one-shot command.
+fn run_tool(tool: &str, args: &Value, auth: &AgentAuth) -> Result<Value> {
+    mcp::Session::open(&token_for(auth)?, json!({"client": "cli"}))?.one_shot(tool, args)
+}
+
+/// What a finished `ui` command prints, and its exit code.
+fn ui_output(c: &UiCmd, v: Value, json_out: bool) -> (Value, i32) {
+    match c {
+        UiCmd::Is { state, .. } => {
+            let (neg, want) = state.strip_prefix('!').map_or((false, state.as_str()), |s| (true, s));
+            let has = |s: &str| v["states"].as_array().is_some_and(|a| a.iter().any(|x| x == s));
+            let yes = (match want {
+                "enabled" => !has("disabled"),
+                "visible" => !has("offscreen"),
+                s => has(s),
+            }) != neg;
+            (if json_out { json!({"is": yes, "element": v}) } else { json!(yes.to_string()) }, !yes as i32)
+        }
+        UiCmd::Get { field: Some(f), .. } => (v.get(f).cloned().unwrap_or(json!("")), 0),
+        UiCmd::Wait { .. } => {
+            let code = (v["met"] != true) as i32;
+            (v, code)
+        }
+        UiCmd::Batch { .. } => {
+            let code = (v["outcome"] != "completed") as i32;
+            (v, code)
+        }
+        UiCmd::Snapshot { .. } if !json_out => (json!(format!("window {} ({}) {:?}{}\n{}", v["window"].as_str().unwrap_or(""), v["app"].as_str().unwrap_or(""), v["title"].as_str().unwrap_or(""), if v["complete"] == true { "" } else { " (incomplete)" }, v["snapshot"].as_str().unwrap_or("").trim_end())), 0),
+        UiCmd::Find { .. } if !json_out => {
+            let one = |e: &Value| {
+                let s = |k: &str| e[k].as_str().unwrap_or("").to_string();
+                let states: Vec<_> = e["states"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                format!("{} {} {:?}{}{}", s("ref"), s("role"), s("name"), e["value"].as_str().map(|v| format!(" value={v:?}")).unwrap_or_default(), states.iter().map(|s| format!(" {s}")).collect::<String>())
+            };
+            (json!(v["elements"].as_array().into_iter().flatten().map(one).collect::<Vec<_>>().join("\n")), 0)
+        }
+        _ => (v, 0),
+    }
 }
 
 #[derive(Subcommand)]
@@ -516,6 +914,9 @@ enum ScreenCmd {
         display: String,
         #[arg(long)]
         output: PathBuf,
+        /// Box this window's elements and number them with their references (id, or application)
+        #[arg(long, value_name = "WINDOW")]
+        annotate: Option<String>,
         #[command(flatten)]
         auth: AgentAuth,
     },
@@ -653,6 +1054,7 @@ fn exit_code(e: &AdlError) -> i32 {
         ErrorCode::ApprovalRequired => 3,
         ErrorCode::Disabled | ErrorCode::Blocked | ErrorCode::Unauthenticated | ErrorCode::Denied => 4,
         ErrorCode::Busy => 5,
+        ErrorCode::TargetStale => 6,
         _ => 1,
     }
 }
@@ -783,6 +1185,13 @@ fn preset_policy(p: Preset, apps: Vec<String>, approve_for: Vec<String>, hours: 
     }
 }
 
+fn with_grants(mut p: Policy, grants: &[String]) -> Result<Policy> {
+    for g in grants {
+        p.capabilities.insert(serde_json::from_value(json!(g)).map_err(|_| AdlError::invalid(format!("unknown grant {g:?}; for example clipboard_read or clipboard_write")))?);
+    }
+    Ok(p)
+}
+
 fn save_token(name: &str, token: &str) -> std::io::Result<PathBuf> {
     let path = paths::token_file(name);
     let dir = path.parent().unwrap();
@@ -881,6 +1290,16 @@ pub fn run_background() {
 
 fn run_with(cli: Cli) {
     let j = cli.json;
+    let envelope = match &cli.cmd {
+        Cmd::Ui(_) => Some("ui"),
+        Cmd::Apps(_) => Some("apps"),
+        Cmd::Clipboard(_) => Some("clipboard"),
+        Cmd::Call { .. } => Some("call"),
+        Cmd::Windows(w) if window_call(w).is_some() => Some("windows"),
+        _ => None,
+    }
+    .filter(|_| j);
+    let mut code = 0;
     let r: Result<Value> = (|| match cli.cmd {
         Cmd::Daemon { adapter, no_native_control, enabled_by_default, retention_days, mcp_http, browser_cdp } => {
             let mcp_addr = mcp_http.filter(|s| !s.is_empty()).map(|s| http_mcp::parse_addr(&s)).transpose().map_err(AdlError::invalid)?;
@@ -968,14 +1387,14 @@ fn run_with(cli: Cli) {
         Cmd::Agents(a) => {
             let mut c = control_client()?;
             match a {
-                AgentsCmd::Add { name, preset, apps, approve_for, hours, print_token } => {
+                AgentsCmd::Add { name, preset, apps, approve_for, grants, hours, print_token } => {
                     if preset == Preset::Restricted && apps.is_empty() {
                         return Err(AdlError::invalid("restricted agents need at least one --app"));
                     }
                     if preset == Preset::Broad {
                         eprintln!("warning: broad desktop control lets {name} see and operate every application. Per-app or draft-only limits cannot be enforced in this mode.");
                     }
-                    let v = c.call("agents.add", json!({"name": name, "policy": preset_policy(preset, apps, approve_for, hours)}))?;
+                    let v = c.call("agents.add", json!({"name": name, "policy": with_grants(preset_policy(preset, apps, approve_for, hours), &grants)?}))?;
                     let token = v["token"].as_str().unwrap_or_default();
                     if print_token {
                         return Ok(v);
@@ -984,15 +1403,15 @@ fn run_with(cli: Cli) {
                     Ok(json!({"agent": v["agent"], "token_file": path, "next": format!("w3bs desktop setup <claude-code|opencode|codex> --agent {name}")}))
                 }
                 AgentsCmd::List => c.call("agents.list", json!({})),
-                AgentsCmd::Update { agent, policy, apps } => {
-                    let pol = match policy.as_str() {
+                AgentsCmd::Update { agent, policy, apps, grants } => {
+                    let pol: Policy = match policy.as_str() {
                         "observe" => preset_policy(Preset::Observe, apps, vec![], None),
                         "restricted" => preset_policy(Preset::Restricted, apps, vec![], None),
                         "broad" => preset_policy(Preset::Broad, apps, vec![], None),
                         "none" => preset_policy(Preset::None, apps, vec![], None),
                         file => serde_json::from_slice(&std::fs::read(file).map_err(|e| AdlError::invalid(format!("{file}: {e}")))?).map_err(|e| AdlError::invalid(format!("{file}: {e}")))?,
                     };
-                    c.call("agents.update", json!({"agent": agent, "policy": pol}))
+                    c.call("agents.update", json!({"agent": agent, "policy": with_grants(pol, &grants)?}))
                 }
                 AgentsCmd::Revoke { agent } => c.call("agents.revoke", json!({"agent": agent})),
                 AgentsCmd::Remove { agent } => {
@@ -1135,9 +1554,41 @@ fn run_with(cli: Cli) {
         }
         Cmd::Layout { auth } => agent_client(&auth)?.call("layout", json!({})),
         Cmd::Windows(WindowsCmd::List { auth }) => agent_client(&auth)?.call("windows", json!({})),
+        Cmd::Windows(w) => {
+            let (tool, args, auth) = window_call(&w).expect("only list has no tool");
+            run_tool(tool, &args, &auth)
+        }
+        Cmd::Ui(u) => {
+            let (tool, args, auth) = ui_call(&u)?;
+            let (v, c) = ui_output(&u, run_tool(tool, &args, &auth)?, j);
+            code = c;
+            Ok(v)
+        }
+        Cmd::Apps(AppsCmd::List { auth }) => run_tool("app_list", &json!({}), &auth),
+        Cmd::Apps(AppsCmd::Launch { app, auth }) => run_tool("app_launch", &json!({"app": app}), &auth),
+        Cmd::Clipboard(ClipboardCmd::Get { auth }) => {
+            let v = run_tool("clipboard_read", &json!({}), &auth)?;
+            Ok(if j { v } else { v["text"].clone() })
+        }
+        Cmd::Clipboard(ClipboardCmd::Set { text, auth }) => run_tool("clipboard_write", &json!({"text": text.read()?}), &auth),
+        Cmd::Call { tool, args, auth } => {
+            let args = if args == "-" { TextIn { from_file: None, stdin: true }.read()? } else { args };
+            let a: Value = serde_json::from_str(&args).map_err(|e| AdlError::invalid(format!("args must be a JSON object: {e}")))?;
+            run_tool(&tool, &a, &auth)
+        }
+        Cmd::Guide => Ok(json!(mcp::GUIDE.trim_end())),
         Cmd::Inspect { window, auth } => agent_client(&auth)?.call("inspect", json!({"window": window})),
-        Cmd::Screen(ScreenCmd::Capture { display, output, auth }) => {
-            let mut v = agent_client(&auth)?.call("screenshot", json!({"display": display}))?;
+        Cmd::Screen(ScreenCmd::Capture { display, output, annotate, auth }) => {
+            let mut c = agent_client(&auth)?;
+            let scope = match annotate {
+                None => Value::Null,
+                Some(w) => {
+                    let ws = c.call("windows", json!({}))?;
+                    let is_id = ws["data"].as_array().is_some_and(|a| a.iter().any(|x| x["id"] == json!(w)));
+                    if is_id { json!({"window": w}) } else { json!({"app": w}) }
+                }
+            };
+            let mut v = c.call("screenshot", json!({"display": display, "annotate": scope}))?;
             let png = base64::engine::general_purpose::STANDARD.decode(v["png_base64"].as_str().unwrap_or_default()).map_err(|e| AdlError::internal(e.to_string()))?;
             std::fs::write(&output, png).map_err(|e| AdlError::internal(format!("{}: {e}", output.display())))?;
             v.as_object_mut().unwrap().remove("png_base64");
@@ -1221,8 +1672,17 @@ fn run_with(cli: Cli) {
         }
     })();
     match r {
+        // The element, window and application commands answer in one shape, success or failure.
+        Ok(v) if envelope.is_some() => println!("{}", json!({"ok": code == 0, "command": envelope, "data": v})),
+        Err(e) if envelope.is_some() => {
+            println!("{}", json!({"ok": false, "command": envelope, "error": e, "retry": e.retry()}));
+            code = exit_code(&e);
+        }
         Ok(Value::Null) => {}
         Ok(v) => print(&v, j),
         Err(e) => fail(e, j),
+    }
+    if code != 0 {
+        std::process::exit(code);
     }
 }
