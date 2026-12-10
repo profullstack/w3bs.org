@@ -13,7 +13,7 @@ def put(**kw):
 
 
 app = QApplication(sys.argv[:1])
-app.setApplicationName("qt-target")
+app.setApplicationName("qt target")
 w = QWidget()
 w.setWindowTitle("Qt target")
 box = QVBoxLayout(w)
@@ -24,7 +24,7 @@ wrap = QCheckBox("Wrap lines")
 wrap.toggled.connect(lambda b: put(wrap=b))
 lst = QListWidget(accessibleName="Fruit")
 lst.addItems(["Apple", "Pear", "Plum"])
-lst.currentTextChanged.connect(lambda t: put(pick=t))
+lst.itemSelectionChanged.connect(lambda: put(pick="".join(i.text() for i in lst.selectedItems())))
 vol = QSlider(Qt.Orientation.Horizontal, accessibleName="Volume", maximum=100, value=10)
 vol.valueChanged.connect(lambda v: put(volume=v))
 save = QPushButton("Save")

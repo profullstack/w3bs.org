@@ -89,6 +89,22 @@ mod st {
     pub const READ_ONLY: u32 = 43;
 }
 
+/// Is this direct child of an application a window? Toolkits disagree on what to call one (Qt says
+/// "filler" for a plain `QWidget` and has its own word for a message box), so go by what is not:
+/// the menus and tips that also float at the top.
+fn is_window(role: &str) -> bool {
+    !role.is_empty() && !["menu", "popup", "tool tip", "tooltip", "notification", "list", "combo", "unknown", "invalid"].iter().any(|w| role.contains(w))
+}
+
+/// AT-SPI's role number for a password field.
+const PASSWORD_TEXT: u32 = 40;
+
+/// Qt 6.4 and older do not say a field is a password: it reads back empty, or as mask characters,
+/// while admitting to a length. Anything else that hides its text that way deserves the same care.
+fn masked(text: &str, length: i32) -> bool {
+    length > 0 && (text.is_empty() || text.chars().all(|c| matches!(c, '*' | '\u{2022}' | '\u{25cf}' | '\u{2b24}')))
+}
+
 /// The states worth telling an agent.
 fn states(bits: u64, role: &str) -> Vec<String> {
     let on = |n: u32| bits >> n & 1 == 1;
@@ -213,12 +229,25 @@ impl AtSpi {
 
     /// Everything about one object but its children's contents.
     fn read(c: &Connection, o: &Obj, origin: Option<Origin>, with_children: bool) -> zbus::Result<Raw> {
-        let role = Self::role(c, o)?;
+        let mut role = Self::role(c, o)?;
         let name = Self::name(c, o);
         let bits: Vec<u32> = Self::get(c, o, ACC, "GetState", &())?;
         let bits = bits.first().copied().unwrap_or(0) as u64 | (bits.get(1).copied().unwrap_or(0) as u64) << 32;
         let ifaces: Vec<String> = Self::get(c, o, ACC, "GetInterfaces", &()).unwrap_or_default();
         let has = |i: &str| ifaces.iter().any(|x| x.rsplit('.').next() == Some(i));
+        let editable = bits >> st::EDITABLE & 1 == 1;
+        if editable && has("Text") && role != "password text" {
+            let length = Self::prop::<i32>(c, o, "org.a11y.atspi.Text", "CharacterCount").unwrap_or(0);
+            let text = Self::get::<String, _>(c, o, "org.a11y.atspi.Text", "GetText", &(0i32, -1i32)).unwrap_or_default();
+            // Qt's name for a password field is "text"; its role number is the honest one.
+            let secret = Self::get::<u32, _>(c, o, ACC, "GetRole", &()).is_ok_and(|n| n == PASSWORD_TEXT);
+            if secret || masked(&text, length) {
+                role = "password text".into();
+            } else if role == "text" {
+                // GTK 3 and Qt call a field you can type in just "text".
+                role = "entry".into();
+            }
+        }
         let states = states(bits, &role);
         let mut value = None;
         let kind = portable_role(&role);
@@ -273,7 +302,7 @@ impl AtSpi {
         if let Some(h) = w.id.strip_prefix("atspi:") {
             return Obj::parse(h);
         }
-        let mut hits: Vec<_> = Self::toplevels(c).into_iter().filter(|(_, role, ..)| matches!(portable_role(role).as_str(), "window" | "dialog")).collect();
+        let mut hits: Vec<_> = Self::toplevels(c).into_iter().filter(|(_, role, ..)| is_window(role)).collect();
         // KWin numbers windows that share a title: "Untitled <2>".
         let title = w.title.rsplit_once(" <").filter(|(_, n)| n.ends_with('>') && n[..n.len() - 1].parse::<u32>().is_ok()).map_or(w.title.as_str(), |(t, _)| t);
         let last = w.app_id.rsplit('.').next().unwrap_or("").to_lowercase();
@@ -522,7 +551,7 @@ impl Adapter for AccessibilityAdapter {
 
     fn windows(&self) -> Result<Vec<WindowInfo>> {
         let c = shared().conn()?;
-        let tops: Vec<_> = AtSpi::toplevels(&c).into_iter().filter(|(_, role, ..)| matches!(portable_role(role).as_str(), "window" | "dialog")).collect();
+        let tops: Vec<_> = AtSpi::toplevels(&c).into_iter().filter(|(_, role, ..)| is_window(role)).collect();
         Ok(AtSpi::par(&tops, |(o, _, name, app)| {
             let bits: Vec<u32> = AtSpi::get(&c, o, ACC, "GetState", &()).unwrap_or_default();
             let on = |n: u32| bits.get(n as usize / 32).is_some_and(|b| b >> (n % 32) & 1 == 1);
@@ -586,6 +615,18 @@ mod tests {
         assert_eq!(states(on | bits(&[st::EXPANDABLE]), "tree item"), ["collapsed"]);
         assert_eq!(states(on | bits(&[st::EDITABLE]), "password text"), ["editable", "protected"]);
         assert_eq!(states(0, "panel"), ["offscreen"]);
+    }
+
+    #[test]
+    fn a_plain_qt_widget_window_is_a_window() {
+        assert!(["frame", "dialog", "filler", "panel", "alert", "message box"].into_iter().all(is_window));
+        assert!(!["menu", "popup menu", "tool tip", "unknown", "list box", ""].into_iter().any(is_window));
+    }
+
+    #[test]
+    fn a_field_that_hides_its_text_is_a_password() {
+        assert!(masked("", 7) && masked("*******", 7) && masked("\u{25cf}\u{25cf}", 2));
+        assert!(!masked("", 0) && !masked("hello", 5) && !masked("2 * 3", 5));
     }
 
     #[test]
