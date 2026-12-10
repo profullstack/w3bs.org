@@ -50,6 +50,8 @@ pub const AGENT_METHODS: &[&str] = &[
     "lease.release", "input", "approval.status", "human_step.request", "human_step.status",
     "memory.remember", "memory.locate", "memory.list",
     "browser.status", "browser.pages", "browser.snapshot", "browser.screenshot", "browser.wait_for", "browser.act",
+    "ui.snapshot", "ui.find", "ui.get", "ui.wait", "ui.act", "window.act", "apps", "app.launch",
+    "clipboard.read", "clipboard.write",
 ];
 
 /// Methods on the control socket.

@@ -10,8 +10,9 @@ pub mod recorder;
 pub mod screen_memory;
 pub mod store;
 pub mod training_bundle;
+pub mod ui;
 pub mod util;
 
-pub use adapter::{Adapter, InputEvent, PixelRect, SessionEvent, StreamPixels};
+pub use adapter::{Adapter, InputEvent, PixelRect, SessionEvent, StreamPixels, UiBackend};
 pub use broker::{Broker, Config, EnableChallenge, Peer, Principal};
 pub use recorder::{StartRequest, TrainingConfig};

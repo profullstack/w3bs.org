@@ -173,6 +173,7 @@ pub struct Broker {
     pub(crate) rec: Mutex<crate::recorder::RecInner>,
     pub(crate) rec_blocks_leases: AtomicBool,
     pub(crate) browser: Mutex<crate::browser::BrowserInner>,
+    pub(crate) ui: Mutex<crate::ui::UiInner>,
 }
 
 /// Outcome of executing one action, for result accounting.
@@ -214,6 +215,7 @@ impl Broker {
             rec: Mutex::new(crate::recorder::RecInner::default()),
             rec_blocks_leases: AtomicBool::new(false),
             browser: Mutex::new(crate::browser::BrowserInner::default()),
+            ui: Mutex::new(crate::ui::UiInner::default()),
         }
     }
 
@@ -473,6 +475,7 @@ impl Broker {
             g.captures.clear();
             g.shots.clear();
         }
+        self.ui.lock().unwrap_or_else(|e| e.into_inner()).forget();
         report.streams_closed = self.adapter.close_streams();
 
         // Wait (bounded) for in-flight dispatch to observe the new generation and exit.
@@ -782,7 +785,10 @@ impl Broker {
         if !pol.allows_app(&w.app_id) {
             return Err(AdlError::denied(format!("{} is not in this agent's application grant", w.app_id)));
         }
-        let node = self.adapter.inspect(window)?;
+        let node = match self.adapter.ui() {
+            Some(ui) => ui.tree(&w, None, &UiLimits::default())?.0,
+            None => self.adapter.inspect(window)?,
+        };
         let lg = self.adapter.layout()?.generation;
         self.still_valid(gen0)?;
         self.audit.log("inspect", Some(&p.agent), None, "allowed", "completed", json!({"app": w.app_id}));
@@ -807,7 +813,19 @@ impl Broker {
         let png = Arc::new(png);
         self.keep_capture(p, &meta, png.clone());
         self.audit.log("screenshot", Some(&p.agent), None, "allowed", "completed", json!({"display": display}));
-        Ok(Screenshot { meta, png_base64: base64::engine::general_purpose::STANDARD.encode(png.as_slice()) })
+        Ok(Screenshot { meta, marks: vec![], png_base64: base64::engine::general_purpose::STANDARD.encode(png.as_slice()) })
+    }
+
+    /// A capture of one display with the elements of one window boxed and numbered by reference.
+    pub fn screenshot_annotated(&self, p: &Principal, display: &str, scope: &crate::ui::UiScope) -> Result<Screenshot> {
+        use base64::engine::general_purpose::STANDARD;
+        let gen0 = self.require_enabled()?;
+        let mut shot = self.screenshot(p, display)?;
+        shot.marks = self.ui_marks(p, scope)?;
+        let png = STANDARD.decode(&shot.png_base64).map_err(|e| AdlError::internal(e.to_string()))?;
+        shot.png_base64 = STANDARD.encode(crate::ui::annotate(&png, &shot.meta, &shot.marks)?);
+        self.still_valid(gen0)?;
+        Ok(shot)
     }
 
     /// Register a capture's coordinate space, and keep its pixels as this agent's latest shot.

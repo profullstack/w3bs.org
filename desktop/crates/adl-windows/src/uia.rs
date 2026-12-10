@@ -91,7 +91,7 @@ fn node(el: &IUIAutomationElement, handle: String) -> AccessNode {
         if password {
             states.push("protected".into());
         }
-        AccessNode { handle, role, name, value, bounds, actions, states, children: vec![] }
+        AccessNode { handle, role, name, value, bounds, actions, states, children: vec![], native_id: None }
     }
 }
 

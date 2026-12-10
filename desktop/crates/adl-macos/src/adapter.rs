@@ -288,7 +288,7 @@ fn ax_node(el: AXUIElementRef, handle: String, depth: usize, budget: &mut usize,
     if ax_bool(el, "AXSelected") == Some(true) {
         states.push("selected".to_string());
     }
-    let mut node = AccessNode { handle: handle.clone(), role, name, value: ax_value_text(el), bounds: ax_bounds(el), actions: ax_actions(el), states, children: vec![] };
+    let mut node = AccessNode { handle: handle.clone(), role, name, value: ax_value_text(el), bounds: ax_bounds(el), actions: ax_actions(el), states, children: vec![], native_id: None };
     if depth >= MAX_AX_DEPTH {
         return node;
     }

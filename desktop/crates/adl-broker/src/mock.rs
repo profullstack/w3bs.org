@@ -227,11 +227,11 @@ impl Adapter for MockDesktop {
         let b = w.bounds.unwrap();
         let node = |h: &str, role: &str, name: &str, r: Rect, actions: &[&str]| AccessNode {
             handle: format!("{window}/{h}"), role: role.into(), name: name.into(), value: None, bounds: Some(r),
-            actions: actions.iter().map(|s| s.to_string()).collect(), states: vec![], children: vec![],
+            actions: actions.iter().map(|s| s.to_string()).collect(), states: vec![], children: vec![], native_id: None,
         };
         Ok(AccessNode {
             handle: format!("{window}/root"), role: "frame".into(), name: w.title.clone(), value: None, bounds: Some(b),
-            actions: vec![], states: if w.focused { vec!["active".into()] } else { vec![] },
+            actions: vec![], native_id: None, states: if w.focused { vec!["active".into()] } else { vec![] },
             children: vec![
                 node("save", "push button", "Save", rect(b.x + 10.0, b.y + 10.0, 60.0, 24.0), &["press"]),
                 AccessNode { value: s.typed.get(window).cloned(), ..node("text", "text", "Document", rect(b.x + 10.0, b.y + 50.0, b.width - 20.0, b.height - 60.0), &["focus"]) },
