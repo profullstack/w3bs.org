@@ -211,17 +211,30 @@ function card(machine) {
         } ${info.screen.vnc || ''}`,
     ],
   ].filter(([, v]) => v != null && v !== '');
-  const actionButtons = Object.entries(ACTIONS).map(([action, label]) => {
-    const allowed = machine.permissions?.[ACTION_PERMISSION[action]] === true;
-    return el('button', {
-      className: 'small-button',
-      type: 'button',
-      textContent: label,
-      disabled: !allowed,
-      title: allowed ? label : 'Enable this task in Fleet permissions below.',
-      dataset: { action: 'queue', id: machine.id, name: action },
-    });
-  });
+  // The facts you scan for; the rest sits behind "More details".
+  const PRIMARY = new Set(['Cost', 'Host', 'OS', 'Load', 'Uptime', 'w3bs', 'Run commands']);
+  const factList = (rows) =>
+    el(
+      'dl',
+      { className: 'fleet-facts' },
+      rows.flatMap(([k, v]) => [
+        el('dt', { textContent: k }),
+        el('dd', { textContent: String(v) }),
+      ]),
+    );
+  const primaryFacts = facts.filter(([k]) => PRIMARY.has(k));
+  const moreFacts = facts.filter(([k]) => !PRIMARY.has(k));
+  // Only tasks this machine allows get a button; the rest are one click away in Permissions.
+  const actionButtons = Object.entries(ACTIONS)
+    .filter(([action]) => machine.permissions?.[ACTION_PERMISSION[action]] === true)
+    .map(([action, label]) =>
+      el('button', {
+        className: 'small-button',
+        type: 'button',
+        textContent: label,
+        dataset: { action: 'queue', id: machine.id, name: action },
+      }),
+    );
   const capabilities = Object.entries(PERMISSIONS).map(([key, permission]) => {
     const screenReady =
       (key !== 'desktop.view' || Boolean(info.screen?.mode)) &&
@@ -252,8 +265,11 @@ function card(machine) {
       ]),
     ]);
   });
+  const granted = Object.keys(PERMISSIONS).filter((k) => machine.permissions?.[k] === true).length;
   const permissionsPanel = el('details', { className: 'fleet-permissions' }, [
-    el('summary', { textContent: 'Permissions · default deny' }),
+    el('summary', {
+      textContent: `Permissions · ${granted ? `${granted} allowed` : 'all denied'}`,
+    }),
     el('p', {
       className: 'muted',
       textContent:
@@ -284,7 +300,11 @@ function card(machine) {
     : null;
   return el(
     'article',
-    { className: 'inspector-panel fleet-card', dataset: { machine: machine.id } },
+    {
+      className: 'inspector-panel fleet-card',
+      id: `machine-${machine.id}`,
+      dataset: { machine: machine.id },
+    },
     [
       el('div', { className: 'fleet-head' }, [
         el('h3', {}, [
@@ -303,14 +323,13 @@ function card(machine) {
         }),
       ]),
       el('div', { className: 'fleet-meters' }, meters),
-      el(
-        'dl',
-        { className: 'fleet-facts' },
-        facts.flatMap(([k, v]) => [
-          el('dt', { textContent: k }),
-          el('dd', { textContent: String(v) }),
-        ]),
-      ),
+      factList(primaryFacts),
+      moreFacts.length
+        ? el('details', { className: 'fleet-more' }, [
+            el('summary', { textContent: 'More details' }),
+            factList(moreFacts),
+          ])
+        : null,
       el('div', { className: 'fleet-actions' }, [
         info.screen &&
         machine.permissions?.['desktop.view'] &&
@@ -330,6 +349,14 @@ function card(machine) {
               })
             : null,
         ...actionButtons,
+        actionButtons.length === Object.keys(ACTIONS).length
+          ? null
+          : el('span', {
+              className: 'muted fleet-note',
+              textContent: actionButtons.length
+                ? 'More tasks: allow them under Permissions.'
+                : 'Tasks are off: allow them under Permissions.',
+            }),
         el('button', {
           className: 'small-button fleet-remove',
           type: 'button',
@@ -348,6 +375,7 @@ function card(machine) {
 function deviceTable(view) {
   const rows = [
     ...view.machines.map((m) => ({
+      href: `#machine-${m.id}`,
       profile: m.device?.profile,
       name: m.device && m.device.name !== m.name ? `${m.name} (${m.device.name})` : m.name,
       provider: m.device?.provider,
@@ -391,7 +419,7 @@ function deviceTable(view) {
         el('th', { scope: 'col', className: 'fleet-num', textContent: 'Cost $/mo' }),
         el('th', {
           scope: 'col',
-          className: 'fleet-num',
+          className: 'fleet-num fleet-col-sell',
           textContent: 'Sell $/mo',
           title: `Sales price: ${s.markup ?? 2}x cost`,
         }),
@@ -404,7 +432,13 @@ function deviceTable(view) {
         el('tr', { className: r.inInventory ? '' : 'fleet-row-extra' }, [
           el('td', {}, [classLabel(r.profile)]),
           el('td', {}, [
-            el('span', { className: 'fleet-device-name', textContent: r.name }),
+            r.href
+              ? el('a', {
+                  className: 'fleet-device-name inline-link',
+                  href: r.href,
+                  textContent: r.name,
+                })
+              : el('span', { className: 'fleet-device-name', textContent: r.name }),
             r.role
               ? el('span', { className: 'muted fleet-device-role', textContent: r.role })
               : null,
@@ -420,7 +454,7 @@ function deviceTable(view) {
             title: billedText(r.billed) ? `billed ${billedText(r.billed)}` : '',
           }),
           el('td', {
-            className: `fleet-num${r.sale?.state === 'stated' ? '' : ' muted'}`,
+            className: `fleet-num fleet-col-sell${r.sale?.state === 'stated' ? '' : ' muted'}`,
             textContent: r.sale ? monthlyText(r.sale) : '—',
           }),
         ]),
@@ -441,7 +475,10 @@ function deviceTable(view) {
               textContent: s.unstated.length ? `${s.unstated.length} unstated` : '',
             }),
             el('td', { className: 'fleet-num fleet-total', textContent: s.monthly_text }),
-            el('td', { className: 'fleet-num fleet-total', textContent: s.sale_text ?? '' }),
+            el('td', {
+              className: 'fleet-num fleet-total fleet-col-sell',
+              textContent: s.sale_text ?? '',
+            }),
           ]),
         ])
       : null,
@@ -492,8 +529,16 @@ function render(view) {
               el('h2', { textContent: 'No devices yet.' }),
               el('p', {
                 textContent:
-                  'Make a join command below and run it on a server, or import an OpenDevice inventory.',
+                  'Make a join command and run it on a server or desktop, or import an OpenDevice inventory.',
               }),
+              el('div', { className: 'actions' }, [
+                el('a', { className: 'button primary', href: '#add', textContent: 'Add a device' }),
+                el('a', {
+                  className: 'button',
+                  href: '#inventory',
+                  textContent: 'Import inventory',
+                }),
+              ]),
             ]),
           ]),
   );

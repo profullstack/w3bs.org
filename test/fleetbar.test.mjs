@@ -236,7 +236,7 @@ test('/fleet shows the panel, loads its script and allows its styles by hash', a
     const res = await app.http('/fleet', { cookie });
     assert.equal(res.status, 200);
     const html = await res.text();
-    assert.match(html, /<h3>SSH access checks<\/h3>/);
+    assert.match(html, /<h2>SSH access checks<\/h2>/);
     assert.match(html, /<fleet-bar endpoint="\/api\/fleetbar"/);
     assert.ok(html.indexOf('fleet-inventory') < html.indexOf('<fleet-bar'));
     assert.match(html, /<script src="\/vendor\/fleetbar\/fleetbar.js" defer><\/script>/);

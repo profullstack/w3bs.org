@@ -3027,7 +3027,87 @@ footer.pfs-footer p {
   }
 }
 
-.net-tabs{display:flex;gap:20px;flex-wrap:wrap;border-bottom:1px solid var(--line,#333);padding:18px 0}.net-tabs [aria-current=page]{font-weight:700;text-decoration:underline;text-underline-offset:8px}.net-dns-card{border-top:1px solid #424a3b;margin-top:28px;padding:24px 0}.net-dns-scroll{overflow-x:auto}.net-dns-table{border-collapse:collapse;width:100%;text-align:left;font-size:13px}.net-dns-table th,.net-dns-table td{padding:12px 8px;border-bottom:1px solid #424a3b;overflow-wrap:anywhere}.net-dns-table td:nth-child(2){min-width:140px;max-width:420px}.net-dns-form{display:grid;grid-template-columns:110px minmax(150px,1fr) 120px 120px;align-items:end;gap:12px;margin-top:24px}.net-dns-form label{display:grid;gap:8px;font-size:12px}.net-dns-form input,.net-dns-form select{min-width:0;width:100%;padding:12px;font:inherit;background:transparent;color:inherit;border:1px solid #606952}.net-dns-form button{grid-column:1/-1;justify-self:start}.net-dns-form [hidden]{display:none}.net-block pre{max-width:100%;overflow-x:auto}@media(max-width:680px){.net-dns-form{grid-template-columns:1fr}.net-dns-table{font-size:12px}.net-dns-table th,.net-dns-table td{padding:10px 6px}}
+.net-tabs {
+  display: flex;
+  gap: 20px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line, #333);
+  padding: 18px 0;
+}
+.net-tabs [aria-current='page'] {
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 8px;
+}
+.net-dns-card {
+  border-top: 1px solid #424a3b;
+  margin-top: 28px;
+  padding: 24px 0;
+}
+.net-dns-scroll {
+  overflow-x: auto;
+}
+.net-dns-table {
+  border-collapse: collapse;
+  width: 100%;
+  text-align: left;
+  font-size: 13px;
+}
+.net-dns-table th,
+.net-dns-table td {
+  padding: 12px 8px;
+  border-bottom: 1px solid #424a3b;
+  overflow-wrap: anywhere;
+}
+.net-dns-table td:nth-child(2) {
+  min-width: 140px;
+  max-width: 420px;
+}
+.net-dns-form {
+  display: grid;
+  grid-template-columns: 110px minmax(150px, 1fr) 120px 120px;
+  align-items: end;
+  gap: 12px;
+  margin-top: 24px;
+}
+.net-dns-form label {
+  display: grid;
+  gap: 8px;
+  font-size: 12px;
+}
+.net-dns-form input,
+.net-dns-form select {
+  min-width: 0;
+  width: 100%;
+  padding: 12px;
+  font: inherit;
+  background: transparent;
+  color: inherit;
+  border: 1px solid #606952;
+}
+.net-dns-form button {
+  grid-column: 1/-1;
+  justify-self: start;
+}
+.net-dns-form [hidden] {
+  display: none;
+}
+.net-block pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+@media (max-width: 680px) {
+  .net-dns-form {
+    grid-template-columns: 1fr;
+  }
+  .net-dns-table {
+    font-size: 12px;
+  }
+  .net-dns-table th,
+  .net-dns-table td {
+    padding: 10px 6px;
+  }
+}
 
 /* Fleet Agents (/fleet/agents, /fleet/agents/<id>, /fleet/s/<token>): phone first. */
 .agents-toolbar {
@@ -3250,4 +3330,95 @@ footer.pfs-footer p {
 }
 .fleet-clean-freed {
   font-weight: 600;
+}
+
+/* Fleet: page IA. Header actions, sticky section nav, one Devices section, collapsible explainers. */
+.fleet-page-head > .actions {
+  margin-top: 18px;
+}
+.fleet-nav {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin: 0 0 24px;
+  padding: 8px 0;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+}
+.fleet-nav::-webkit-scrollbar {
+  display: none;
+}
+.fleet-nav a {
+  flex: none;
+  padding: 6px 12px;
+  border-radius: 999px;
+  color: var(--ink);
+  font-size: 14px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.fleet-nav a:hover,
+.fleet-nav a:focus-visible {
+  background: var(--sage);
+}
+.fleet-section {
+  scroll-margin-top: 64px;
+}
+section.fleet-section:not(.inspector-panel) {
+  margin-bottom: 32px;
+}
+.fleet-section > h2,
+.fleet-section-head h2 {
+  margin: 0 0 12px;
+  font-size: 22px;
+}
+.fleet-section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.fleet-card {
+  scroll-margin-top: 64px;
+}
+.fleet-card:target {
+  outline: 2px solid var(--orange);
+  outline-offset: 2px;
+}
+.fleet-explain,
+.fleet-more {
+  margin: 0 0 14px;
+  font-size: 14px;
+}
+.fleet-explain summary,
+.fleet-more summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+}
+.fleet-explain[open] summary,
+.fleet-more[open] summary {
+  margin-bottom: 8px;
+}
+.fleet-explain p {
+  margin: 0 0 8px;
+}
+.fleet-more .fleet-facts {
+  margin-bottom: 0;
+}
+.fleet-warning {
+  margin-bottom: 8px;
+}
+.fleet-list .empty .actions {
+  justify-content: center;
+}
+@media (max-width: 520px) {
+  .fleet-col-sell {
+    display: none;
+  }
 }
