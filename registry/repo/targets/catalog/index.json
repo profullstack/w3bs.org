@@ -944,7 +944,7 @@
       "vendor": "Alibaba Qwen",
       "license": "Apache-2.0",
       "agentic": true,
-      "latest_version": "0.29.10"
+      "latest_version": "0.30.0"
     },
     {
       "id": "kiro.dev/kiro-cli",
@@ -1207,7 +1207,7 @@
       "vendor": "Daniel Miessler",
       "license": "MIT",
       "agentic": false,
-      "latest_version": "1.4.601"
+      "latest_version": "1.4.606"
     },
     {
       "id": "w3bs.org/agentic-desktop-layer",
@@ -2100,7 +2100,7 @@
       "vendor": "Hanzo AI",
       "license": "Apache-2.0",
       "agentic": true,
-      "latest_version": "8.5.1508"
+      "latest_version": "8.5.1511"
     },
     {
       "id": "github.com/tuxcleaner",
