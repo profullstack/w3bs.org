@@ -801,8 +801,11 @@ enum FleetCmd {
         /// Machine name or id from `w3bs fleet ls`
         machine: String,
         /// Free the safe items of the latest report (make a report first)
-        #[arg(long)]
+        #[arg(long, conflicts_with = "run")]
         apply: bool,
+        /// Clean now in one step: diskpush clean run --apply (every eligible item it finds)
+        #[arg(long)]
+        run: bool,
         /// Return at once instead of following the run
         #[arg(long)]
         no_wait: bool,
@@ -1637,7 +1640,7 @@ async fn run_fleet(cmd: FleetCmd) -> (&'static str, w3bs_core::Result<OperationR
         FleetCmd::Answer { session, answer, a } => ("fleet.answer", account("fleet.answer", &a, |o| async move { agents::answer(&o, &session, &answer.join(" ")).await }).await),
         FleetCmd::Mcp { .. } | FleetCmd::Hook { .. } => unreachable!("handled before the runtime's result rendering"),
         FleetCmd::Runs { id, follow, a } => ("fleet.runs", account("fleet.runs", &a, |o| async move { fleet::runs_follow(&o, id.as_deref(), follow).await }).await),
-        FleetCmd::Clean { machine, apply, no_wait, a } => ("fleet.clean", account("fleet.clean", &a, |o| async move { fleet::clean(&o, &machine, apply, !no_wait).await }).await),
+        FleetCmd::Clean { machine, apply, run, no_wait, a } => ("fleet.clean", account("fleet.clean", &a, |o| async move { fleet::clean(&o, &machine, apply, run, !no_wait).await }).await),
         FleetCmd::AllowExec { state, config } => local("fleet.allow_exec", fleet::allow_exec_set(config.as_deref(), state.as_deref().map(|s| s == "on"))),
         FleetCmd::Rm { machine, a } => ("fleet.rm", account("fleet.rm", &a, |o| async move { fleet::rm(&o, &machine).await }).await),
         FleetCmd::Inventory { action } => match action {

@@ -272,6 +272,8 @@ pub fn collect_info(screen: Option<&Screen>, exec: bool) -> Value {
     if exec {
         m.insert("exec".into(), true.into());
         m.insert("clean".into(), true.into());
+        // 0.1.29+: `clean-run`, a one-step `diskpush clean run --apply` of every eligible item.
+        m.insert("clean_run".into(), true.into());
     }
     Value::Object(m)
 }
@@ -745,8 +747,9 @@ pub fn compact_report(v: &Value) -> Value {
     })
 }
 
-/// Run the cleaner for a `clean-report` or `clean-apply` action. `ids` (apply) are the
-/// server's pick of the latest report's safe items; diskpush re-checks every guard anyway.
+/// Run the cleaner for a `clean-report`, `clean-apply` or `clean-run` action. `ids` (apply)
+/// are the server's pick of the latest report's safe items; `clean-run` frees every
+/// eligible (non-human) item diskpush finds now, in one step. It re-checks every guard anyway.
 pub fn clean_result(allow: bool, kind: &str, ids: &[String], exe: &str, sink: Option<Sink>) -> Value {
     let fail = |why: String| json!({ "status": "failed", "exit_code": null, "stdout": "", "stderr": "", "reason": why, "output": why });
     if !allow {
@@ -775,6 +778,9 @@ pub fn clean_result(allow: bool, kind: &str, ids: &[String], exe: &str, sink: Op
     if kind == "clean-report" {
         args.extend(["report".into(), "--json".into()]);
         say("diskpush clean report: reading the disk (this can take a few minutes on a big or busy machine)");
+    } else if kind == "clean-run" {
+        args.extend(["run".into(), "--apply".into(), "--json".into()]);
+        say("diskpush clean run --apply: finding and freeing every eligible item (this can take a few minutes)");
     } else {
         args.extend(["run".into(), "--apply".into(), "--ids".into(), ids.join(","), "--json".into()]);
         say(&format!("diskpush clean run --apply: {} safe item(s)", ids.len()));
@@ -1030,7 +1036,7 @@ pub async fn agent(config: Option<&Path>) -> Result<Value> {
                 for a in v["actions"].as_array().cloned().unwrap_or_default() {
                     let (Some(id), Some(action)) = (a["id"].as_str().map(str::to_owned), a["action"].as_str().map(str::to_owned)) else { continue };
                     eprintln!("w3bs fleet agent: action {action} ({id})");
-                    if action == "exec" || action == "clean-report" || action == "clean-apply" {
+                    if action == "exec" || action == "clean-report" || action == "clean-apply" || action == "clean-run" {
                         // Commands run beside the loop, so a long one does not stop the reports,
                         // and stream their output live. The local opt-in is read from
                         // fleet.json now, not from the server.
@@ -1482,16 +1488,17 @@ fn s_of(v: &Value) -> String {
     v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string())
 }
 
-/// `w3bs fleet clean <machine> [--apply]`: a DiskPush report of the machine's disk (what fills
-/// it, what is safe to free), or, with --apply, freeing exactly the safe items of the latest
-/// report. Follows the run live.
-pub async fn clean(origin: &str, machine: &str, apply: bool, follow: bool) -> Result<Value> {
+/// `w3bs fleet clean <machine> [--apply|--run]`: a DiskPush report of the machine's disk (what
+/// fills it, what is safe to free); with --apply, freeing exactly the safe items of the latest
+/// report; with --run, `diskpush clean run --apply` in one step (every eligible item it finds now).
+/// Follows the run live.
+pub async fn clean(origin: &str, machine: &str, apply: bool, run_now: bool, follow: bool) -> Result<Value> {
     let token = auth::access_token(origin).await?;
     let client = http();
     let list = machines(&client, origin, &token).await?;
     let m = find_machine(&list, machine)?;
     let mid = m["id"].as_str().unwrap_or_default().to_owned();
-    let body = json!({ "mode": if apply { "apply" } else { "report" } });
+    let body = json!({ "mode": if run_now { "run" } else if apply { "apply" } else { "report" } });
     let (status, v) = call(&client, reqwest::Method::POST, &format!("{origin}/api/fleet/machines/{mid}/clean"), Some(&token), Some(&body)).await?;
     match status {
         200 => {}
@@ -1501,7 +1508,7 @@ pub async fn clean(origin: &str, machine: &str, apply: bool, follow: bool) -> Re
     let id = v["id"].as_str().unwrap_or_default().to_owned();
     let run = if follow { follow_run(&client, origin, &token, &id).await? } else { json!({ "run": v, "waited": false }) };
     let (_, state) = call(&client, reqwest::Method::GET, &format!("{origin}/api/fleet/machines/{mid}/clean"), Some(&token), None).await?;
-    Ok(json!({ "origin": origin, "machine": m["name"], "apply": apply, "run": run["run"], "followed": run["followed"], "exit_code": run["exit_code"], "state": state }))
+    Ok(json!({ "origin": origin, "machine": m["name"], "apply": apply || run_now, "run": run["run"], "followed": run["followed"], "exit_code": run["exit_code"], "state": state }))
 }
 
 /// `w3bs fleet runs ID --follow`: follow it live; otherwise as `runs`.
@@ -1798,6 +1805,14 @@ mod stream_tests {
         let v = clean_result(true, "clean-apply", &["--all".into()], "w3bs", None);
         assert_eq!(v["reason"], "no valid item ids to clean");
         assert_eq!(clean_result(true, "clean-apply", &[], "w3bs", None)["status"], "failed");
+        // A one-step clean also needs the local opt-in, but no ids.
+        assert_eq!(clean_result(false, "clean-run", &[], "w3bs", None)["status"], "failed");
+    }
+
+    #[test]
+    fn info_offers_the_one_step_clean_only_with_the_opt_in() {
+        assert_eq!(collect_info(None, true)["clean_run"], true);
+        assert!(collect_info(None, false).get("clean_run").is_none());
     }
 
     #[test]
