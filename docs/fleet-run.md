@@ -124,9 +124,19 @@ other:
    an hour old) marked `safe` and eligible. DiskPush re-checks every guard on the machine
    before deleting anything. The page shows the bytes freed.
 
+Or in one step, **Clean disk** (`w3bs fleet clean <machine> --run`, the Clean disk button on
+each machine card and in the panel): runs `diskpush clean run --apply --json`, which finds and
+frees every eligible item DiskPush finds right now, with the same guards: `safe` items, and
+`safe-if-idle` build output that has been idle past DiskPush's idle window (3 days by
+default). `human` items are never removed. This is DiskPush's own default, so it can free
+more than **Free safe items**, which takes only `safe` ones. No report first, so no ids
+travel. Needs the
+agent on w3bs 0.1.29 or later (it reports `clean_run`); older agents are refused with a
+pointer to update.
+
 It needs the machine's **Clean the disk** permission on /fleet (off by default) and the
 machine's local opt-in for remote tasks, `w3bs fleet allow-exec on`, on w3bs 0.1.26 or later.
 
 API: `GET /api/fleet/machines/<id>/clean` (disk, latest report, latest clean),
-`POST /api/fleet/machines/<id>/clean {mode: "report"|"apply"}` (returns the run; follow it
-with the stream above).
+`POST /api/fleet/machines/<id>/clean {mode: "report"|"apply"|"run"}` (returns the run; follow
+it with the stream above).

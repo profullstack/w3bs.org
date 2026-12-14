@@ -123,13 +123,18 @@ const ACTION_PERMISSION = {
   exec: 'terminal.exec',
   'clean-report': 'disk.clean',
   'clean-apply': 'disk.clean',
+  'clean-run': 'disk.clean',
 };
-// What a run sends: a shell command, or one of the two DiskPush cleaner tasks.
+// What a run sends: a shell command, or one of the DiskPush cleaner tasks: a report, a clean of
+// that report's safe items, or `clean-run`, a one-step `diskpush clean run --apply`.
 export const RUN_KINDS = {
   exec: 'terminal.exec',
   'clean-report': 'disk.clean',
   'clean-apply': 'disk.clean',
+  'clean-run': 'disk.clean',
 };
+const CLEAN_KINDS = ['clean-report', 'clean-apply', 'clean-run'];
+const CLEAN_SQL = CLEAN_KINDS.map((k) => `'${k}'`).join(', ');
 // What the old "allow actions" opt-in covers, and nothing more: never Run commands.
 const LEGACY_ACTION_PERMISSIONS = ['system.refresh', 'system.update', 'desktop.restart'];
 // Labels for the history list: the actions above plus what the relay logs.
@@ -138,6 +143,7 @@ export const HISTORY = {
   exec: 'Command',
   'clean-report': 'Disk report',
   'clean-apply': 'Disk clean',
+  'clean-run': 'Disk clean (one step)',
   screen: 'Screen session',
 };
 export const SCREEN_MODES = ['view', 'control'];
@@ -238,6 +244,8 @@ function cleanInfo(info) {
     // w3bs 0.1.26+: the agent streams output live and runs the DiskPush cleaner.
     stream: source.stream === true ? true : undefined,
     clean: source.clean === true ? true : undefined,
+    // w3bs 0.1.29+: the one-step clean (`diskpush clean run --apply`).
+    clean_run: source.clean_run === true ? true : undefined,
     screen:
       source.screen && SCREEN_MODES.includes(source.screen.mode)
         ? {
@@ -302,17 +310,17 @@ export function createFleet(db, { events } = {}) {
     // Disk cleans may run longer than other actions.
     const cleanLate = later(-(FLEET_LIMITS.cleanTimeoutSeconds + 300) * 1000);
     await db.run(
-      "UPDATE fleet_actions SET status = 'failed', output = 'No result from the machine in time.', finished_at = ? WHERE status = 'running' AND ((action NOT IN ('clean-report', 'clean-apply') AND started_at < ?) OR started_at < ?)",
+      `UPDATE fleet_actions SET status = 'failed', output = 'No result from the machine in time.', finished_at = ? WHERE status = 'running' AND ((action NOT IN (${CLEAN_SQL}) AND started_at < ?) OR started_at < ?)`,
       [at, later(-ACTION_TIMEOUT), cleanLate],
     );
     await db.run(
-      "UPDATE fleet_run_results SET status = 'failed', reason = 'No result from the machine in time.', finished_at = ? WHERE status = 'running' AND ((action_id NOT IN (SELECT id FROM fleet_actions WHERE action IN ('clean-report', 'clean-apply')) AND started_at < ?) OR started_at < ?)",
+      `UPDATE fleet_run_results SET status = 'failed', reason = 'No result from the machine in time.', finished_at = ? WHERE status = 'running' AND ((action_id NOT IN (SELECT id FROM fleet_actions WHERE action IN (${CLEAN_SQL})) AND started_at < ?) OR started_at < ?)`,
       [at, later(-ACTION_TIMEOUT), cleanLate],
     );
     // A command nobody picked up in time is dropped, so an offline box never runs it late.
     const late = later(-EXEC_QUEUE);
     await db.run(
-      "UPDATE fleet_actions SET status = 'failed', output = ?, finished_at = ? WHERE action IN ('exec', 'clean-report', 'clean-apply') AND status = 'queued' AND created_at < ?",
+      `UPDATE fleet_actions SET status = 'failed', output = ?, finished_at = ? WHERE action IN ('exec', ${CLEAN_SQL}) AND status = 'queued' AND created_at < ?`,
       [`Not picked up within ${FLEET_LIMITS.execQueueMinutes} minutes; dropped.`, at, late],
     );
     await db.run(
@@ -507,11 +515,7 @@ export function createFleet(db, { events } = {}) {
           : null,
       };
       // The DiskPush cleaner's report (or what a clean freed), kept per machine.
-      if (
-        ['clean-report', 'clean-apply'].includes(action.action) &&
-        report &&
-        typeof report === 'object'
-      ) {
+      if (CLEAN_KINDS.includes(action.action) && report && typeof report === 'object') {
         const document = JSON.stringify(report);
         if (document.length <= FLEET_LIMITS.cleanReportKB * 1024) {
           await tx.run('INSERT INTO fleet_clean_reports VALUES (?, ?, ?, ?, ?, ?, ?)', [
@@ -801,6 +805,7 @@ export function createFleet(db, { events } = {}) {
   ) {
     if (!Object.hasOwn(RUN_KINDS, kind)) throw fail('INVALID_KIND', 'Unknown run kind.');
     if (kind === 'clean-report') command = 'diskpush clean report --json';
+    if (kind === 'clean-run') command = 'diskpush clean run --apply --json';
     if (kind === 'clean-apply') {
       if (
         !Array.isArray(ids) ||
@@ -872,6 +877,14 @@ export function createFleet(db, { events } = {}) {
           Object.assign(result, {
             code: 'ACTIONS_OFF',
             reason: `The “${PERMISSIONS[permission].label}” permission is off for this machine.`,
+          });
+        } else if (kind === 'clean-run' && JSON.parse(machine.info).clean_run !== true) {
+          Object.assign(result, {
+            code: 'CLEAN_NOT_SUPPORTED',
+            reason:
+              JSON.parse(machine.info).clean === true
+                ? 'This machine’s agent is older than w3bs 0.1.29 and cannot clean in one step: update it (Update w3bs packages, or w3bs update on the machine), or make a Disk report and Free safe items.'
+                : 'This machine’s agent cannot run the disk cleaner: update it (w3bs update) and let it accept tasks (w3bs fleet allow-exec on).',
           });
         } else if (kind !== 'exec' && JSON.parse(machine.info).clean !== true) {
           Object.assign(result, {

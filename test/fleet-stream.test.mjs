@@ -338,3 +338,61 @@ test('fleet disk clean: permission, report as a run, clean only the safe items',
     await t.close();
   }
 });
+
+test('fleet disk clean: one step, diskpush clean run --apply, on agents that can', async () => {
+  const t = await boot();
+  try {
+    const owner = await t.user('dee');
+    const m = await t.machine(owner, 'web1');
+    const id = m.machine_id;
+    await t.json(`/api/fleet/machines/${id}/permissions`, {
+      cookie: owner,
+      method: 'PATCH',
+      body: { permission: 'disk.clean', enabled: true },
+    });
+    // An agent older than 0.1.29 can clean, but not in one step: say how to get there.
+    const old = await t.json(`/api/fleet/machines/${id}/clean`, {
+      cookie: owner,
+      body: { mode: 'run' },
+    });
+    assert.equal(old.status, 409);
+    assert.equal(old.body.error.code, 'CLEAN_NOT_SUPPORTED');
+    assert.match(old.body.error.message, /0\.1\.29/);
+    // The agent reports it can.
+    const info = { ...INFO, clean_run: true };
+    await t.json('/api/fleet/heartbeat', { bearer: m.agent_key, body: { info } });
+    const run = (
+      await t.json(`/api/fleet/machines/${id}/clean`, { cookie: owner, body: { mode: 'run' } })
+    ).body;
+    assert.equal(run.command, 'diskpush clean run --apply --json');
+    const a = (await t.json('/api/fleet/heartbeat', { bearer: m.agent_key, body: { info } })).body
+      .actions[0];
+    assert.equal(a.action, 'clean-run');
+    assert.equal(a.ids, undefined);
+    await t.json(`/api/fleet/actions/${a.id}/result`, {
+      bearer: m.agent_key,
+      body: {
+        status: 'done',
+        exit_code: 0,
+        report: { freedBytes: 3e9, results: [{ id: 'cache:npm', ok: true }] },
+      },
+    });
+    const done = (await t.json(`/api/fleet/machines/${id}/clean`, { cookie: owner })).body;
+    assert.equal(done.applied.freedBytes, 3e9);
+    const [logged] = (await t.json('/api/fleet/runs', { cookie: owner })).body;
+    assert.equal(logged.command, 'diskpush clean run --apply --json');
+    // Without the permission it is refused like every other task.
+    await t.json(`/api/fleet/machines/${id}/permissions`, {
+      cookie: owner,
+      method: 'PATCH',
+      body: { permission: 'disk.clean', enabled: false },
+    });
+    const off = await t.json(`/api/fleet/machines/${id}/clean`, {
+      cookie: owner,
+      body: { mode: 'run' },
+    });
+    assert.equal(off.body.error.code, 'ACTIONS_OFF');
+  } finally {
+    await t.close();
+  }
+});

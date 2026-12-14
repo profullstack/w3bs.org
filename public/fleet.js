@@ -349,6 +349,18 @@ function card(machine) {
               })
             : null,
         ...actionButtons,
+        machine.permissions?.['disk.clean'] === true && info.clean
+          ? el('button', {
+              className: 'small-button',
+              type: 'button',
+              textContent: 'Clean disk',
+              title: info.clean_run
+                ? 'diskpush clean run --apply: free every safe item now'
+                : 'Needs w3bs 0.1.29 or later on the machine (Update w3bs packages)',
+              disabled: !info.clean_run,
+              dataset: { action: 'clean', id: machine.id },
+            })
+          : null,
         actionButtons.length === Object.keys(ACTIONS).length
           ? null
           : el('span', {
@@ -568,6 +580,12 @@ document.addEventListener('click', async (event) => {
   const button = event.target.closest('button[data-action]');
   if (!button) return;
   const { action, id, name } = button.dataset;
+  if (action === 'clean') {
+    cleanSelect.value = id;
+    document.getElementById('clean').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    cleanForm.requestSubmit(cleanForm.querySelector('button[value="run"]'));
+    return;
+  }
   if (action === 'copy-command') {
     await navigator.clipboard
       ?.writeText(document.getElementById('fleet-command').textContent)
@@ -1027,14 +1045,22 @@ async function showClean(id) {
 cleanSelect?.addEventListener('change', () => showClean(cleanSelect.value));
 cleanForm?.addEventListener('submit', async (event) => {
   event.preventDefault();
-  const mode = event.submitter?.value === 'apply' ? 'apply' : 'report';
+  const mode = ['apply', 'run'].includes(event.submitter?.value) ? event.submitter.value : 'report';
   const status = cleanForm.querySelector('.form-status');
   const id = cleanSelect.value;
   if (!id) return (status.textContent = 'Pick a machine that allows Clean the disk.');
+  const name = cleanSelect.selectedOptions[0]?.textContent.split(' · ')[0] ?? 'this machine';
   if (mode === 'apply' && !confirm('Free the items the latest report marked safe on this machine?'))
     return;
+  if (
+    mode === 'run' &&
+    !confirm(
+      `Run diskpush clean run --apply on ${name}?\n\nIt frees every eligible item DiskPush finds: caches, rotated logs, old unused images, stale partial files, and build output idle for days. Databases, backups, volumes and containers are never removed.`,
+    )
+  )
+    return;
   status.textContent =
-    mode === 'apply' ? 'Cleaning…' : 'Reading the disk (a few minutes on a big machine)…';
+    mode === 'report' ? 'Reading the disk (a few minutes on a big machine)…' : 'Cleaning…';
   try {
     const run = await call(`/api/fleet/machines/${encodeURIComponent(id)}/clean`, {
       method: 'POST',
@@ -1043,7 +1069,7 @@ cleanForm?.addEventListener('submit', async (event) => {
     const live = el('div');
     cleanState.replaceChildren(live);
     followRun(run.id, live, () => {
-      status.textContent = mode === 'apply' ? 'Done.' : 'Report ready.';
+      status.textContent = mode === 'report' ? 'Report ready.' : 'Done.';
       showClean(id);
     });
   } catch (error) {
