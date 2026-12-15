@@ -241,6 +241,7 @@ fn agent(b: &Arc<Broker>, c: &mut Conn, req: &Request) -> Result<Value> {
             Some(scope) => to(b.screenshot_annotated(&pr, &str_param(p, "display")?, &params(scope)?)?),
             None => to(b.screenshot(&pr, &str_param(p, "display")?)?),
         },
+        "watch" => to(b.watch(&pr, &params(p)?)?),
         "ui.snapshot" => b.ui_snapshot(&pr, &params(p)?),
         "ui.find" => b.ui_find(&pr, &params(p)?),
         "ui.get" => to(b.ui_get(&pr, &str_param(p, "ref")?)?),

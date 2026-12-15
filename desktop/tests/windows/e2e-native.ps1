@@ -193,6 +193,15 @@ if (Test-Path $shot) {
     check ($px.R -gt 230 -and $px.G -gt 230 -and $px.B -gt 230) "captured pixels show A's white TextBox at ($cx,$cy): rgb($($px.R),$($px.G),$($px.B))"
 }
 
+# ---------------------------------------------------------------- live view
+# Windows has no frame stream yet, so the live view samples GDI captures: the first look is the
+# whole monitor, and a second look answers with what changed since (or that nothing did).
+$w0 = Join-Path $Work 'watch0.png'
+$r = W screen watch --agent tester --display $disp.id --reset --timeout-ms 0 --output $w0
+check ($r.code -eq 0 -and $r.v.keyframe -eq $true -and $r.v.source -eq 'screenshot' -and $r.v.pixel_width -eq $sw -and $r.v.pixel_height -eq $sh -and (Test-Path $w0)) "live view: first look is the whole monitor (${sw}x${sh}) with a capture id" $r.raw
+$r = W screen watch --agent tester --display $disp.id --timeout-ms 600
+check ($r.code -eq 0 -and $null -ne $r.v.changed -and $r.v.since_last_look_ms -ge 0) "live view: second look reports changed=$($r.v.changed) after $($r.v.waited_ms) ms" $r.raw
+
 # ---------------------------------------------------------------- accessibility
 $r = W inspect --agent tester --window $wb.id
 function walk($n) { $n; foreach ($c in $n.children) { walk $c } }

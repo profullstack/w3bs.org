@@ -972,3 +972,96 @@ fn screen_memory_is_per_agent_needs_broad_capture_and_the_person_can_forget_it()
     h.b.remove_agent(&a.agent).unwrap();
     assert!(h.b.screen_memory.list(None).is_empty(), "removing an agent deletes its patches");
 }
+
+// ---------------------------------------------------------------- live view
+
+fn watch_req(ms: u64) -> adl_broker::WatchRequest {
+    adl_broker::WatchRequest { display: "DP-1".into(), timeout_ms: Some(ms), settle_ms: Some(0), ..Default::default() }
+}
+
+fn live_view_reports_only_what_changed(stream: bool) {
+    let h = harness();
+    h.m.offer_frame_stream(stream);
+    h.enable();
+    let (a, _t) = h.driver("claude-code", broad());
+    // First look: the whole display.
+    let first = h.b.watch(&a, &watch_req(0)).unwrap();
+    assert!(first.keyframe && first.changed && first.png_base64.is_some());
+    assert_eq!(first.source, if stream { "stream" } else { "screenshot" });
+    let (w, hgt) = (first.display_pixel_width, first.display_pixel_height);
+    assert_eq!(first.region.map(|r| (r.width, r.height)), Some((w, hgt)));
+    assert_eq!(h.b.live_state(), (1, usize::from(stream)));
+    // Nothing happened: no image, and the time is reported.
+    let idle = h.b.watch(&a, &watch_req(30)).unwrap();
+    assert!(!idle.changed && idle.png_base64.is_none() && idle.meta.is_none());
+    assert!(idle.since_last_look_ms.is_some());
+    // A dialog appears: only its rectangle comes back, with a capture id that maps into it.
+    h.m.paint("DP-1", adl_broker::PixelRect { x: 300, y: 200, width: 120, height: 60 }, 0x20);
+    let got = h.b.watch(&a, &watch_req(1_000)).unwrap();
+    assert!(got.changed && !got.keyframe && got.settled);
+    assert_eq!(got.changed_pixels, 120 * 60);
+    let r = got.region.unwrap();
+    assert!(r.x <= 300 && r.y <= 200 && r.x + r.width >= 420 && r.y + r.height >= 260 && r.width < w / 2);
+    let meta = got.meta.unwrap();
+    assert_eq!((meta.pixel_width, meta.pixel_height), (r.width, r.height));
+    // The centre of the dialog, as a point in the small image, is the same desktop point as in
+    // the whole display.
+    let whole = first.meta.unwrap();
+    let want = whole.to_desktop(360.0, 230.0).unwrap();
+    let have = meta.to_desktop(f64::from(360 - r.x), f64::from(230 - r.y)).unwrap();
+    assert!((want.0 - have.0).abs() < 1e-6 && (want.1 - have.1).abs() < 1e-6);
+    // Seen once: the same pixels are not news again.
+    assert!(!h.b.watch(&a, &watch_req(30)).unwrap().changed);
+    // A mark notes the display without an image; the next look is relative to it.
+    h.m.paint("DP-1", adl_broker::PixelRect { x: 10, y: 10, width: 50, height: 50 }, 0x40);
+    let mark = h.b.watch(&a, &adl_broker::WatchRequest { mark: true, ..watch_req(0) }).unwrap();
+    assert!(!mark.changed && mark.png_base64.is_none());
+    assert!(!h.b.watch(&a, &watch_req(30)).unwrap().changed);
+    // Small changes add up instead of being lost.
+    h.m.paint("DP-1", adl_broker::PixelRect { x: 600, y: 10, width: 10, height: 10 }, 0x41);
+    assert!(!h.b.watch(&a, &watch_req(30)).unwrap().changed);
+    h.m.paint("DP-1", adl_broker::PixelRect { x: 610, y: 10, width: 10, height: 10 }, 0x41);
+    let sum = h.b.watch(&a, &watch_req(1_000)).unwrap();
+    assert!(sum.changed && sum.changed_pixels == 200);
+    // Stopping the layer drops the frames and the stream.
+    h.b.disable("test");
+    assert_eq!(h.b.live_state(), (0, 0));
+    assert!(!h.m.frame_stream_state().0);
+    assert_eq!(h.b.watch(&a, &watch_req(0)).unwrap_err().code, ErrorCode::Disabled);
+}
+
+#[test]
+fn live_view_from_screenshots() {
+    live_view_reports_only_what_changed(false);
+}
+
+#[test]
+fn live_view_from_the_frame_stream() {
+    live_view_reports_only_what_changed(true);
+}
+
+#[test]
+fn live_view_needs_broad_capture_and_shares_the_stream() {
+    let h = harness_with(Config { live_idle_ms: 150, ..cfg() });
+    h.m.offer_frame_stream(true);
+    h.enable();
+    let r = h.agent("kate-bot", policy(ControlMode::Restricted, &[Capability::ScreenCapture], &["org.kde.*"]));
+    assert_eq!(h.b.watch(&r, &watch_req(0)).unwrap_err().code, ErrorCode::Denied);
+    let (a, _t) = h.driver("claude-code", broad());
+    h.b.watch(&a, &watch_req(0)).unwrap();
+    assert_eq!(h.m.frame_stream_state(), (true, 1));
+    // A second watcher shares the stream, and a one-shot command's session ending keeps its view
+    // (the next command is relative to it).
+    let b2 = h.agent("claude-code-2", broad());
+    h.b.task_begin(&b2, "test").unwrap();
+    h.b.watch(&b2, &watch_req(0)).unwrap();
+    assert_eq!(h.b.live_state(), (2, 2));
+    assert_eq!(h.b.end_session(&b2), 1);
+    assert_eq!(h.b.live_state(), (2, 2));
+    assert_eq!(h.m.frame_stream_state(), (true, 1));
+    // Nobody looking: the pump drops the views and the stream stops with its last holder.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    h.b.pump_session_events();
+    assert_eq!(h.b.live_state(), (0, 0));
+    assert!(!h.m.frame_stream_state().0);
+}

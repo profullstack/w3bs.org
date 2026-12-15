@@ -446,7 +446,7 @@ impl Broker {
         };
         // Read displays from the live stream when the backend has one (no compositor round trip
         // per frame, and new pixels only when something changed); otherwise screenshots.
-        let streaming = self.adapter.start_frame_stream();
+        let streaming = self.frame_stream_acquire();
         let rec = Recording { data, t0: Instant::now(), apps, allow_agents: req.allow_agents, last_focus: None, last_frame: None, last_px: None, streaming, last_seq: None, last_eval: 0, open_gap: None, bytes: 0, errors: 0 };
         {
             let mut r = self.rec();
@@ -567,7 +567,7 @@ impl Broker {
             let _ = self.capture_window(&mut rec, &w, ns, true, 0);
         }
         if rec.streaming {
-            self.adapter.stop_frame_stream();
+            self.frame_stream_release();
         }
         close_gap(&mut rec, ns);
         rec.data.ended_ns = ns.max(1);

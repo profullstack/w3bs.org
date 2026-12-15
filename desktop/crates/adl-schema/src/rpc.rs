@@ -48,7 +48,7 @@ pub const AGENT_METHODS: &[&str] = &[
     "hello", "status", "capabilities", "layout", "windows", "inspect", "screenshot", "pointer.position",
     "task.begin", "task.end", "task.cancel", "task.list", "task.inspect", "lease.acquire", "lease.renew",
     "lease.release", "input", "approval.status", "human_step.request", "human_step.status",
-    "memory.remember", "memory.locate", "memory.list",
+    "memory.remember", "memory.locate", "memory.list", "watch",
     "browser.status", "browser.pages", "browser.snapshot", "browser.screenshot", "browser.wait_for", "browser.act",
     "ui.snapshot", "ui.find", "ui.get", "ui.wait", "ui.act", "window.act", "apps", "app.launch",
     "clipboard.read", "clipboard.write",
