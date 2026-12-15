@@ -320,6 +320,29 @@ px=$(python3 /rig/pixel.py /rig/shot.png 1500 900)
 echo "pixel under the pointer (1500,900): $px"
 wait $patch
 
+echo "== live view"
+# The first look is the whole display, read through the DAMAGE frame stream. Then a window
+# appears: only its rectangle comes back, and the same colour reads back from the small image.
+sleep 0.5
+W screen watch --agent tester --display $DISP --reset --timeout-ms 0 --output /rig/w0.png > /root/w0.json
+grep -q '"keyframe": true' /root/w0.json && grep -q '"source": "stream"' /root/w0.json && file /rig/w0.png | grep -q "1920 x 1080" \
+  && ok "live view: first look is the whole display from the frame stream" || bad "watch keyframe: $(cat /root/w0.json)"
+python3 /rig/patch.py rig-patch 1200 300 100 100 993366 5 &
+patch=$!
+W screen watch --agent tester --display $DISP --timeout-ms 4000 --settle-ms 500 --output /rig/w1.png > /root/w1.json
+python3 - <<'PY' && ok "live view: a new window came back as $(cat /root/w1.txt)" || bad "watch after a window appeared: $(cat /root/w1.json)"
+import json, subprocess
+w = json.load(open("/root/w1.json"))
+r = w["region"]
+assert w["changed"] and w["source"] == "stream" and not w["keyframe"], w
+assert r["x"] <= 1200 and r["y"] <= 300 and r["x"] + r["width"] >= 1300 and r["y"] + r["height"] >= 400, r
+assert r["width"] * r["height"] < 1920 * 1080 // 4, r
+px = subprocess.check_output(["python3", "/rig/pixel.py", "/rig/w1.png", str(1250 - r["x"]), str(350 - r["y"])]).decode().split()
+assert px == [str(r["width"]), str(r["height"]), "993366"], px
+open("/root/w1.txt", "w").write(f'{r["width"]}x{r["height"]} at {r["x"]},{r["y"]} of 1920x1080 after {w["waited_ms"]} ms, colour {px[2]}')
+PY
+wait $patch
+
 echo "== windows (EWMH list, focus, stacking)"
 W windows list --agent tester > /root/wins.json
 set -- $(python3 /rig/win.py - - < /root/wins.json)
