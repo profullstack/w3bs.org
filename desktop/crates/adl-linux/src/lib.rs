@@ -4,6 +4,8 @@
 //!   authentication-prompt interlocks). Clean-room from interface facts.
 //! - [`hyprland`]: Hyprland (W3BS DE): IPC for layout and windows, wlroots virtual pointer and
 //!   keyboard for input, grim for captures.
+//! - [`x11`]: XFCE and other EWMH desktops on an X server: XTEST input, RandR layout, EWMH windows,
+//!   GetImage captures, DAMAGE frame stream, XInput2 takeover detection.
 //! - [`portal`]: KDE Plasma / GNOME input and capture through the XDG desktop portals.
 //! - [`pipewire`]: the portal session's monitors as live PipeWire streams, for recording.
 //! - [`kwin`]: KDE Plasma window list, stacking, focus, activation and the polkit interlock via
@@ -35,6 +37,7 @@ pub mod portal;
 pub mod session;
 pub mod vela;
 pub mod wl;
+pub mod x11;
 pub mod xkb;
 #[cfg(feature = "dbus")]
 pub mod screensaver;

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "adl-broker"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "adl-schema",
  "base64",
@@ -20,7 +20,7 @@ dependencies = [
 
 [[package]]
 name = "adl-linux"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "adl-broker",
  "adl-schema",
@@ -29,12 +29,13 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "x11rb",
  "zbus",
 ]
 
 [[package]]
 name = "adl-macos"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "adl-broker",
  "adl-schema",
@@ -45,7 +46,7 @@ dependencies = [
 
 [[package]]
 name = "adl-schema"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -54,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "adl-windows"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "adl-broker",
  "adl-schema",
@@ -605,6 +606,16 @@ checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
 dependencies = [
  "typenum",
  "version_check",
+]
+
+[[package]]
+name = "gethostname"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1bd49230192a3797a9a4d6abe9b3eed6f7fa4c8a8a4947977c6f80025f92cbd8"
+dependencies = [
+ "rustix",
+ "windows-link",
 ]
 
 [[package]]
@@ -1410,7 +1421,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "w3bs-desktop"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "adl-broker",
  "adl-linux",
@@ -1618,6 +1629,23 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "x11rb"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9993aa5be5a26815fe2c3eacfc1fde061fc1a1f094bf1ad2a18bf9c495dd7414"
+dependencies = [
+ "gethostname",
+ "rustix",
+ "x11rb-protocol",
+]
+
+[[package]]
+name = "x11rb-protocol"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 
 [[package]]
 name = "zbus"
