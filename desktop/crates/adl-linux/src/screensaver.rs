@@ -2,7 +2,8 @@
 //!
 //! GNOME Shell emits `org.gnome.ScreenSaver.ActiveChanged(true)` when its shield goes up (lock,
 //! or the blank that precedes it), and KDE Plasma's screen locker emits
-//! `org.freedesktop.ScreenSaver.ActiveChanged(true)` when it locks. These work where logind is
+//! `org.freedesktop.ScreenSaver.ActiveChanged(true)` when it locks; xfce4-screensaver does the same
+//! on `org.xfce.ScreenSaver`. These work where logind is
 //! absent or does not maintain `LockedHint`, and they arrive even while the locked shell has
 //! unloaded its extensions. Any session-bus peer can emit such a signal, but the only effect is
 //! disabling agent access, which is always safe; nothing here can enable anything.
@@ -12,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::MatchRule;
 
-const INTERFACES: &[&str] = &["org.gnome.ScreenSaver", "org.freedesktop.ScreenSaver"];
+const INTERFACES: &[&str] = &["org.gnome.ScreenSaver", "org.freedesktop.ScreenSaver", "org.xfce.ScreenSaver"];
 
 #[derive(Clone, Default)]
 pub struct ScreenSaverWatcher {

@@ -62,8 +62,10 @@ struct Cli {
 
 #[derive(Clone, Copy, ValueEnum, PartialEq)]
 enum AdapterKind {
-    /// Vela if running, else Hyprland (W3BS DE), else the XDG portal backend (KDE Plasma, GNOME; windows from KWin or the W3BS GNOME Shell extension); never the mock
+    /// Vela if running, else Hyprland (W3BS DE), else X11 on an X session that is not Plasma or GNOME (XFCE and other EWMH desktops), else the XDG portal backend (KDE Plasma, GNOME; windows from KWin or the W3BS GNOME Shell extension); never the mock
     Auto,
+    /// X11 (XFCE and any EWMH desktop on an X server): XTEST input, RandR layout, EWMH windows, GetImage captures
+    X11,
     /// Hyprland (W3BS DE): IPC for windows, wlroots virtual pointer/keyboard for input, grim for captures
     Hyprland,
     /// Vela compositor command socket (observation and interlocks; input needs VELA_DEBUG_INPUT)

@@ -1,6 +1,6 @@
 [package]
 name = "adl-linux"
-description = "Agentic Desktop Layer: Linux adapters (XDG portals with KWin/GNOME Shell, Hyprland with wlroots virtual input, Vela)"
+description = "Agentic Desktop Layer: Linux adapters (XDG portals with KWin/GNOME Shell, Hyprland with wlroots virtual input, X11 with XTEST, Vela)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,6 +16,8 @@ serde_json.workspace = true
 png.workspace = true
 libc.workspace = true
 zbus = { version = "5.19", optional = true }
+# Pure Rust X11 client (RustConnection): no libxcb or libX11 to link, so musl builds stay static.
+x11rb = { version = "0.13", default-features = false, features = ["xtest", "randr", "damage", "xfixes", "xinput", "xkb"] }
 
 [features]
 default = ["dbus"]
