@@ -118,7 +118,7 @@ bad() { fail=$((fail+1)); echo "FAIL: $*"; }
 
 echo "== packages"
 dnf -y install --setopt=install_weak_deps=False kwin-wayland xdg-desktop-portal xdg-desktop-portal-kde \
-  pipewire wireplumber dbus-daemon flatpak foot qt6-qttools procps-ng libcap file python3 cargo rust gcc >$L/dnf.log 2>&1
+  pipewire wireplumber dbus-daemon flatpak foot qt6-qttools procps-ng libcap file python3 cargo rust gcc libglvnd-gles libglvnd-egl mesa-libEGL mesa-libgbm >$L/dnf.log 2>&1
 # Docker's default bounding set lacks CAP_SYS_NICE; the file capability makes exec fail with EPERM.
 setcap -r /usr/bin/kwin_wayland
 
