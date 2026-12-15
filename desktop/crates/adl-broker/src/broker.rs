@@ -35,6 +35,8 @@ pub struct Config {
     pub enabled_by_default: bool,
     pub approval_ttl_ms: u64,
     pub capture_ttl_ms: u64,
+    /// A live view nobody looked at for this long is dropped (and its stream share released).
+    pub live_idle_ms: u64,
     pub enable_challenge_ttl_ms: u64,
     pub default_actions_per_minute: u32,
     pub max_tasks_per_agent: usize,
@@ -66,6 +68,7 @@ impl Default for Config {
             enabled_by_default: false,
             approval_ttl_ms: 5 * 60_000,
             capture_ttl_ms: 60_000,
+            live_idle_ms: 120_000,
             enable_challenge_ttl_ms: 120_000,
             default_actions_per_minute: 600,
             max_tasks_per_agent: 8,
@@ -174,6 +177,7 @@ pub struct Broker {
     pub(crate) rec_blocks_leases: AtomicBool,
     pub(crate) browser: Mutex<crate::browser::BrowserInner>,
     pub(crate) ui: Mutex<crate::ui::UiInner>,
+    pub(crate) live: Mutex<crate::live::LiveInner>,
 }
 
 /// Outcome of executing one action, for result accounting.
@@ -216,6 +220,7 @@ impl Broker {
             rec_blocks_leases: AtomicBool::new(false),
             browser: Mutex::new(crate::browser::BrowserInner::default()),
             ui: Mutex::new(crate::ui::UiInner::default()),
+            live: Mutex::new(crate::live::LiveInner::default()),
         }
     }
 
@@ -476,6 +481,7 @@ impl Broker {
             g.shots.clear();
         }
         self.ui.lock().unwrap_or_else(|e| e.into_inner()).forget();
+        self.live_forget_all();
         report.streams_closed = self.adapter.close_streams();
 
         // Wait (bounded) for in-flight dispatch to observe the new generation and exit.
@@ -547,6 +553,7 @@ impl Broker {
 
     /// React to OS session events (lock, suspend, takeover, permission loss).
     pub fn pump_session_events(&self) {
+        self.live_sweep();
         for e in self.adapter.poll_events() {
             self.handle_session_event(e);
         }
@@ -838,7 +845,15 @@ impl Broker {
         g.shots.insert(p.agent.clone(), (meta.capture.clone(), png));
     }
 
-    fn require_display_capture(&self, p: &Principal) -> Result<()> {
+    /// Register a capture's coordinate space only (a live-view rectangle is not a screenshot).
+    pub(crate) fn keep_capture_space(&self, meta: &CaptureMeta) {
+        let now = now_ms();
+        let mut g = self.lock();
+        g.captures.retain(|_, c| c.expires_at_ms > now);
+        g.captures.insert(meta.capture.clone(), meta.clone());
+    }
+
+    pub(crate) fn require_display_capture(&self, p: &Principal) -> Result<()> {
         let pol = self.require_cap(p, Capability::ScreenCapture)?;
         if pol.mode != ControlMode::BroadDesktop {
             return Err(AdlError::denied("display capture shows every application; it needs broad_desktop control"));
@@ -1164,6 +1179,7 @@ impl Broker {
         g.captures.clear();
         Self::broadcast(&mut g, &json!({"v": SCHEMA_VERSION, "event": "human_step_resolved", "data": {"id": id, "status": info.status}}));
         drop(g);
+        self.live_forget_all();
         self.audit.log("human_steps.resolve", Some(&info.agent), info.task.as_deref(), if done { "approved" } else { "denied" }, "", json!({"kind": info.kind}));
         Ok(info)
     }

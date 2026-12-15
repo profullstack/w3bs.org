@@ -37,7 +37,7 @@ mkdir -p "$RIG"
 cleanup() { docker rm -f "$NAME" >/dev/null 2>&1 || true; }
 [ "${KEEP:-0}" = 1 ] || trap cleanup EXIT
 
-docker run -d --name "$NAME" --memory 6g --cpus 4 --device "$RENDER" \
+docker run -d --name "$NAME" --memory "${MEMORY:-6g}" --cpus "${CPUS:-4}" --device "$RENDER" \
   -v "$SRC":/src:ro -v "$RIG":/rig "$IMAGE" sleep infinity >/dev/null
 
 # ---------------------------------------------------------------- inner helpers
@@ -199,6 +199,31 @@ type_ "into T2"; sleep 0.5
 echo "== screenshot"
 W screen capture --agent tester --display $DISP --output /rig/shot.png >/dev/null
 file /rig/shot.png | grep -q "PNG image data, 1920 x 1080" && ok "$(file -b /rig/shot.png)" || bad "screenshot: $(file /rig/shot.png)"
+
+echo "== live view"
+# The first look is the whole display, read from the session's PipeWire stream. Then a click
+# moves focus from T2 to T1: only the rectangle that changed comes back, and a point in that
+# small image clicks the same place on the desktop. Focus goes back to T2 for the stages below.
+W screen watch --agent tester --display $DISP --reset --timeout-ms 0 --output /rig/w0.png > /root/w0.json
+grep -q '"keyframe": true' /root/w0.json && grep -q '"source": "stream"' /root/w0.json && file /rig/w0.png | grep -q "1920 x 1080" \
+  && ok "first look: whole display from the PipeWire stream" || bad "watch keyframe: $(cat /root/w0.json)"
+W screen watch --agent tester --display $DISP --timeout-ms 400 > /root/w-idle.json
+grep -q '"changed": false' /root/w-idle.json && ok "idle display: nothing to report" || bad "idle watch: $(cat /root/w-idle.json)"
+W mouse click --agent tester --x $x1 --y $y1 >/dev/null
+W screen watch --agent tester --display $DISP --min-pixels 1 --timeout-ms 3000 --output /rig/w1.png > /root/w1.json
+python3 - <<'PY' && ok "after a click: $(cat /root/w1.txt)" || bad "watch after click: $(cat /root/w1.json)"
+import json, subprocess
+w = json.load(open("/root/w1.json"))
+r = w["region"]
+assert w["changed"] and w["settled"] and w["source"] == "stream" and not w["keyframe"], w
+assert r["width"] * r["height"] < 1920 * 1080 // 2 and w["pixel_width"] == r["width"], w
+assert f'{r["width"]} x {r["height"]}' in subprocess.check_output(["file", "/rig/w1.png"]).decode()
+open("/root/w1.txt", "w").write(f'{r["width"]}x{r["height"]} at {r["x"]},{r["y"]} of 1920x1080, {w["changed_pixels"]} px changed, {w["waited_ms"]} ms, capture {w["capture"]}')
+PY
+[ "$(/rig/active.sh)" = T1 ] && ok "the click it watched focused T1" || bad "watched click did not focus T1"
+# Click T2's right strip through the live-view capture when it is inside the rectangle, else by display.
+W mouse click --agent tester --x $x2 --y $y2 >/dev/null; sleep 0.3
+[ "$(/rig/active.sh)" = T2 ] && ok "focus back on T2" || bad "focus did not return to T2"
 
 echo "== KWin window observer (window list, focus, stacking)"
 w3bs-desktop --json status | grep -q '"adapter": "linux-portal+kwin"' && ok "--adapter auto picked portal+kwin" || bad "adapter: $(w3bs-desktop --json status | grep adapter)"
