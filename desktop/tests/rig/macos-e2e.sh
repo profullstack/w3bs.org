@@ -268,6 +268,20 @@ else
     bad "screen capture rc=$RC $(cat "$OUT/shot.json")"
 fi
 
+echo "== live view"
+# macOS has no frame stream yet, so the live view samples captures: the first look is the whole
+# display, and a second look answers with what changed since (or that nothing did).
+if [ $RC = 0 ]; then
+    "$B" screen watch --display "$D" --reset --timeout-ms 0 --output "$OUT/watch0.png" "${A[@]}" --json >"$OUT/watch0.json" 2>&1
+    W0=$(j 'str(d["keyframe"])+" "+d["source"]+" "+str(d["pixel_width"])+"x"+str(d["pixel_height"])' <"$OUT/watch0.json" 2>/dev/null)
+    [ "$W0" = "True screenshot $WANT" ] && [ -s "$OUT/watch0.png" ] && ok "live view: first look is the whole display ($WANT) with a capture id" || bad "live view first look: $W0 $(cat "$OUT/watch0.json" | head -c 400)"
+    "$B" screen watch --display "$D" --timeout-ms 600 "${A[@]}" --json >"$OUT/watch1.json" 2>&1
+    W1=$(j '"changed=%s after %s ms" % (d["changed"], d["waited_ms"])' <"$OUT/watch1.json" 2>/dev/null)
+    [ -n "$W1" ] && ok "live view: second look reports $W1" || bad "live view second look: $(cat "$OUT/watch1.json" | head -c 400)"
+else
+    skp "live view: needs Screen Recording, like screen capture"
+fi
+
 echo "== accessibility"
 "$B" inspect --window "$TID" "${A[@]}" --json >"$OUT/inspect.json" 2>&1
 RC=$?

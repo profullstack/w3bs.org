@@ -19,6 +19,13 @@ broker. You cannot grant yourself access, and you should not try.
 A screenshot costs many times what an outline does and is less exact. Go down this table only
 when the row above does not work, and say so when you do.
 
+When you do work from pixels, watch instead of re-shooting. After the first screenshot of a
+display, `desktop_watch {display}` returns only the rectangle that changed since you last looked,
+once the display is still, with its own `capture` id to click in. Pass `observe: "<display>"` to
+a `mouse_*` or `keyboard_*` call and the change that input caused comes back in the same reply:
+one round trip per step, not two. `waited_ms` tells you how long it took; `changed: false` means
+nothing happened, so do not assume the click worked.
+
 ## The loop
 
 1. `desktop_status`. If it is not enabled, ask the person to enable agent access. Stop there.

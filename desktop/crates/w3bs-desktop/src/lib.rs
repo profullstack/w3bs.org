@@ -922,6 +922,29 @@ enum ScreenCmd {
         #[command(flatten)]
         auth: AgentAuth,
     },
+    /// Wait for a display to change and settle, then save only the rectangle that changed
+    /// (the whole display the first time)
+    Watch {
+        #[arg(long)]
+        display: String,
+        /// Where to write the PNG, when there is one
+        #[arg(long)]
+        output: Option<PathBuf>,
+        /// Longest wait
+        #[arg(long, default_value_t = 3000)]
+        timeout_ms: u64,
+        /// How long the display must be still
+        #[arg(long, default_value_t = 250)]
+        settle_ms: u64,
+        /// Smallest change worth reporting
+        #[arg(long, default_value_t = 200)]
+        min_pixels: u32,
+        /// Forget what was seen before and return the whole display
+        #[arg(long)]
+        reset: bool,
+        #[command(flatten)]
+        auth: AgentAuth,
+    },
 }
 
 #[derive(Args, Clone)]
@@ -1595,6 +1618,17 @@ fn run_with(cli: Cli) {
             std::fs::write(&output, png).map_err(|e| AdlError::internal(format!("{}: {e}", output.display())))?;
             v.as_object_mut().unwrap().remove("png_base64");
             v["output"] = json!(output);
+            Ok(v)
+        }
+        Cmd::Screen(ScreenCmd::Watch { display, output, timeout_ms, settle_ms, min_pixels, reset, auth }) => {
+            let mut v = agent_client(&auth)?.call("watch", json!({"display": display, "timeout_ms": timeout_ms, "settle_ms": settle_ms, "min_pixels": min_pixels, "reset": reset}))?;
+            if let Some(Value::String(b64)) = v.as_object_mut().and_then(|o| o.remove("png_base64"))
+                && let Some(output) = output
+            {
+                let png = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| AdlError::internal(e.to_string()))?;
+                std::fs::write(&output, png).map_err(|e| AdlError::internal(format!("{}: {e}", output.display())))?;
+                v["output"] = json!(output);
+            }
             Ok(v)
         }
         Cmd::Mouse(m) => match m {
