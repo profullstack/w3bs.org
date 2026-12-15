@@ -191,6 +191,58 @@ motion, a click, and SUPER+2 switching workspaces.
 If Hyprland's permission system is on (`ecosystem.enforce_permissions`), allow `grim` the
 `screencopy` permission.
 
+## XFCE (and other X11 desktops)
+
+An X session has no RemoteDesktop portal outside Plasma and GNOME, and needs none. `--adapter auto`
+picks the X11 backend (`linux-x11`) when `XDG_SESSION_TYPE=x11` (or `DISPLAY` is set and
+`WAYLAND_DISPLAY` is not) and the desktop is not Plasma or GNOME, which keep the portal backend;
+`--adapter x11` forces it. It speaks the X protocol itself over a pure Rust connection (`x11rb`),
+so nothing links libxcb or libX11.
+
+- **Layout:** RandR, one display per active CRTC, named after its output. X11 has no per-display
+  scale: desktop logical coordinates are root window pixels and `scale` is always 1 (HiDPI
+  applications scale themselves). A RandR notify marks captures stale.
+- **Windows:** EWMH. `_NET_CLIENT_LIST_STACKING` gives the list and the stacking order,
+  `_NET_ACTIVE_WINDOW` the focus, `WM_CLASS` (lower case) the app id. The box is the frame's: the
+  client's position on the root window plus `_NET_FRAME_EXTENTS` (minus `_GTK_FRAME_EXTENTS`, the
+  invisible shadow margin of client-side decorated windows). Minimized windows and windows on
+  another workspace are listed without a box and cover nothing; panels and the desktop are not
+  listed but do count as covering what is under them. `windows focus`, `close`, `minimize`,
+  `maximize`, `restore`, `move` and `resize` are EWMH client messages.
+- **Input:** the XTEST extension. Text on the first two levels of the active layout is typed with
+  its own keys. Any other character (é, €, 日) is bound to a keycode the keymap leaves empty and
+  typed from there, so it lands exactly on any layout. Up to 32 keycodes are borrowed; they stay
+  bound while agent access is on (rebinding one while applications still have its key events
+  queued is how such typing goes wrong) and are emptied again on Stop and Disable. Text with more
+  distinct off-layout characters than that is typed in parts with a 150 ms pause before a keycode
+  is reused, about 60 characters a second. With Caps Lock on, letters that are not on the layout
+  are refused before anything is typed; with a second layout group active every character goes
+  through a borrowed keycode.
+- **Captures:** `GetImage` of the display's rectangle of the root window, which shows what the
+  compositor put on screen. The pointer is not in the picture.
+- **Frame stream:** a DAMAGE object on the root window says when a display's pixels changed, so a
+  recording or live view reads pixels only then, and only the rectangle it needs.
+- **Takeover:** XInput2 raw events on the root window. Only the id of the device an event came
+  from is read, never the key or button. Events from the XTEST devices are synthetic and do not
+  count, so another automation tool injecting through XTEST is not seen as the person. The pointer
+  no longer being where the agent left it counts too, which also catches a pointer warp.
+- **Emergency stop:** Super+Alt+Escape, a passive key grab held while agent access is on. Set
+  `W3BS_DESKTOP_EMERGENCY_SHORTCUT` (for example `CTRL+ALT+F12`) for the broker to change it. The
+  tray's portal shortcut is not available on XFCE; the adapter's grab replaces it.
+- **Interlocks:** input is refused while a screen locker's window is mapped (xfce4-screensaver,
+  xscreensaver, light-locker, i3lock, xsecurelock, slock and relatives) or an authentication
+  dialog (polkit agent, pinentry, GCR prompter, ssh-askpass) is open. Lock and suspend also come
+  from logind and from the screen saver's `ActiveChanged` signal (`org.xfce.ScreenSaver` included).
+
+Verified on XFCE 4.20 (xfce4-session, xfwm4 with its compositor, xfce4-panel, xfdesktop,
+xfce4-terminal, on Xvfb) by `tests/rig/xfce-x11.sh`: 52 checks covering everything above.
+
+Not verified, so treat as unknown: a real GPU X server (Xorg with DRI; GL applications do not
+always report damage, where the frame stream would miss changes that screenshots still show),
+more than one monitor and rotated outputs (unit tests only), left-handed button maps, window
+managers other than xfwm4, and Xwayland (`auto` does not pick this backend there: an X client
+sees only X windows).
+
 ## Drive prompt
 
 Before an agent takes the pointer and keyboard, the person at the desktop is asked:
