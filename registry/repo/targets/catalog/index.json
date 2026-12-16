@@ -179,7 +179,7 @@
       "vendor": "Profullstack",
       "license": "MIT",
       "agentic": false,
-      "latest_version": "0.3.193"
+      "latest_version": "0.3.195"
     },
     {
       "id": "infernetprotocol.com/infernet",
@@ -797,7 +797,7 @@
       "vendor": "Anthropic",
       "license": "proprietary",
       "agentic": true,
-      "latest_version": "2.1.347"
+      "latest_version": "2.1.348"
     },
     {
       "id": "openai.com/codex",
@@ -835,7 +835,7 @@
       "vendor": "GitHub",
       "license": "proprietary",
       "agentic": true,
-      "latest_version": "1.0.126"
+      "latest_version": "1.0.127"
     },
     {
       "id": "aider.chat/aider",
@@ -944,7 +944,7 @@
       "vendor": "Alibaba Qwen",
       "license": "Apache-2.0",
       "agentic": true,
-      "latest_version": "0.30.0"
+      "latest_version": "0.30.3"
     },
     {
       "id": "kiro.dev/kiro-cli",
@@ -1056,7 +1056,7 @@
       "vendor": "Mistral AI",
       "license": "Apache-2.0",
       "agentic": true,
-      "latest_version": "3.2.3"
+      "latest_version": "3.2.4"
     },
     {
       "id": "openhands.dev/openhands-cli",
@@ -1113,7 +1113,7 @@
       "vendor": "Kilo Code",
       "license": "MIT",
       "agentic": true,
-      "latest_version": "7.8.40"
+      "latest_version": "7.9.0"
     },
     {
       "id": "jetbrains.com/junie",
@@ -1207,7 +1207,7 @@
       "vendor": "Daniel Miessler",
       "license": "MIT",
       "agentic": false,
-      "latest_version": "1.4.607"
+      "latest_version": "1.4.608"
     },
     {
       "id": "w3bs.org/agentic-desktop-layer",
@@ -2100,7 +2100,7 @@
       "vendor": "Hanzo AI",
       "license": "Apache-2.0",
       "agentic": true,
-      "latest_version": "8.5.1514"
+      "latest_version": "8.5.1517"
     },
     {
       "id": "github.com/tuxcleaner",
