@@ -17,6 +17,8 @@ iwd
 dbus
 wireless-regdb
 rfkill
+pciutils
+usbutils
 firmware-iwlwifi
 firmware-realtek
 firmware-atheros

@@ -7,13 +7,16 @@
   w3bs-wifi disconnect             leave the network and stop joining open ones
   w3bs-wifi status                 DEVICE<TAB>STATE<TAB>SECURITY<TAB>SSID per Wi-Fi card
   w3bs-wifi devices                the Wi-Fi cards iwd drives
+  w3bs-wifi summary [--wait N]     one line for a person: connected, looking, switched off,
+                                   or a card this system has no driver for (never silent)
+  w3bs-wifi doctor                 everything needed to see why Wi-Fi does not work
 
-`auto` is w3bs-live-wifi.service. A machine with no wired internet joins the strongest open
-network in range, checks that the Debian mirror really answers through it (a captive portal
-does not count: the network is left and the next one tried), and stays quiet once anything
-is online. Networks with a password are never guessed: `connect` joins them, and iwd then
-remembers them. Wired cards keep priority (lower route metric, see 25-wireless.network).
-Off: the kernel option w3bs.wifi=off, or `w3bs-wifi disconnect`.
+`auto` is w3bs-live-wifi.service. Wi-Fi is on from the start: the radio is unblocked and the
+strongest open network in range is joined, cable or no cable. The Debian mirror must really
+answer through it (a captive portal does not count: the network is left and the next one
+tried). Networks with a password are never guessed: `connect` joins them, and iwd then
+remembers them. A wired card still carries the traffic when both are up (lower route metric,
+see 25-wireless.network). Off: the kernel option w3bs.wifi=off, or `w3bs-wifi disconnect`.
 
 Exit: 0 done, 1 failed (the reason is on stderr), 3 no Wi-Fi card.
 """
@@ -238,6 +241,146 @@ def mirror_answers(timeout=8):
         return False
 
 
+def run(*cmd, timeout=10):
+    try:
+        return subprocess.run(list(cmd), capture_output=True, text=True, timeout=timeout).stdout
+    except Exception:
+        return ""
+
+
+def read(path):
+    try:
+        return open(path).read().strip()
+    except OSError:
+        return ""
+
+
+def wireless_ifaces():
+    try:
+        return sorted(n for n in os.listdir("/sys/class/net") if os.path.isdir(f"/sys/class/net/{n}/wireless"))
+    except OSError:
+        return []
+
+
+def rfkill_state():
+    """(soft, hard): whether any Wi-Fi radio is blocked by software, or by the laptop's key/switch."""
+    soft = hard = False
+    base = "/sys/class/rfkill"
+    for n in os.listdir(base) if os.path.isdir(base) else []:
+        if read(f"{base}/{n}/type") == "wlan":
+            soft = soft or read(f"{base}/{n}/soft") == "1"
+            hard = hard or read(f"{base}/{n}/hard") == "1"
+    return soft, hard
+
+
+def unblock():
+    """Laptops often start with the radio soft-blocked (airplane mode): turn Wi-Fi on."""
+    if rfkill_state()[0]:
+        run("rfkill", "unblock", "wlan")
+
+
+def undriven_cards():
+    """Wi-Fi cards the kernel sees but drives with nothing: ["8086:2723 Intel ... (no driver)", ...]."""
+    out = []
+    base = "/sys/bus/pci/devices"
+    for dev in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        if not read(f"{base}/{dev}/class").startswith("0x0280"):
+            continue
+        if any(os.path.isdir(f"{base}/{dev}/net/{n}/wireless") for n in (os.listdir(f"{base}/{dev}/net") if os.path.isdir(f"{base}/{dev}/net") else [])):
+            continue
+        ids = f'{read(f"{base}/{dev}/vendor")[2:]}:{read(f"{base}/{dev}/device")[2:]}'
+        name = run("lspci", "-s", dev).strip().split(": ", 1)[-1] or "Wi-Fi card"
+        drv = os.path.basename(os.path.realpath(f"{base}/{dev}/driver")) if os.path.exists(f"{base}/{dev}/driver") else ""
+        out.append(f"{name} [{ids}]" + (f", driver {drv} loaded but no interface (firmware?)" if drv else ", no driver in this system"))
+    return out
+
+
+def firmware_errors():
+    lines = [l for l in run("dmesg").splitlines() if re.search(r"firmware", l, re.I) and re.search(r"fail|error|not found|-2\b", l, re.I)]
+    return [re.sub(r"^\[[^\]]*\]\s*", "", l) for l in lines[-6:]]
+
+
+def summary(wait=0):
+    """One line a person can act on. Empty only on a machine with no Wi-Fi hardware at all."""
+    end = time.time() + wait
+    while not wireless_ifaces() and time.time() < end:
+        time.sleep(1)  # the driver and its firmware load a few seconds into boot
+    if cmdline_off():
+        return "Wi-Fi: off (w3bs.wifi=off on the boot line)."
+    if not wireless_ifaces():
+        cards = undriven_cards()
+        if not cards:
+            return ""
+        return ("Wi-Fi: this card is not working here: " + "; ".join(cards) +
+                ". Use a cable or a USB Wi-Fi adapter, and run `w3bs-wifi doctor` to see why.")
+    unblock()
+    if rfkill_state()[1]:
+        return "Wi-Fi: switched off by the laptop's wireless key or switch. Press it (often F12 or the airplane key) to turn Wi-Fi on."
+    try:
+        iwd = Iwd()
+        end = time.time() + max(wait, 1)
+        while True:
+            stations = iwd.stations()
+            for path, _ in stations:
+                state, ssid, sec = iwd.connected(path)
+                if state == "connected" and ssid:
+                    return f'Wi-Fi: connected to "{ssid}" ({"open network" if sec == "open" else "password saved"}). Switch on the next screen.'
+            if time.time() >= end:
+                break
+            time.sleep(1)
+        seen = []
+        for path, _ in stations:
+            for n in iwd.networks(path):
+                if n["ssid"] not in seen:
+                    seen.append(n["ssid"])
+        if seen:
+            return (f'Wi-Fi: on, {len(seen)} network{"s" if len(seen) != 1 else ""} in range ({", ".join(seen[:4])}{", ..." if len(seen) > 4 else ""}). '
+                    "An open one is joined by itself; pick one or type its password on the next screen.")
+        return "Wi-Fi: on, looking for networks. Pick one or type its password on the next screen."
+    except GLib.Error as e:
+        return f"Wi-Fi: the card is there but the Wi-Fi service is not answering ({error_text(e)}). Run `w3bs-wifi doctor`."
+
+
+def doctor():
+    """Plain facts, top to bottom, for a person or a support message."""
+    print("== Wi-Fi cards the kernel sees (PCI network controllers)")
+    print(run("lspci", "-nnk", "-d", "::0280").strip() or "(none on PCI; USB adapters are listed below)")
+    print("== USB devices")
+    print(run("lsusb").strip() or "(lsusb gave nothing)")
+    print("== Wireless interfaces")
+    for n in wireless_ifaces():
+        drv = os.path.basename(os.path.realpath(f"/sys/class/net/{n}/device/driver"))
+        print(f"{n}: driver {drv}, state {read(f'/sys/class/net/{n}/operstate')}")
+    if not wireless_ifaces():
+        print("(none: no driver bound, or its firmware did not load)")
+    for c in undriven_cards():
+        print("NOT WORKING:", c)
+    soft, hard = rfkill_state()
+    print(f"== Radio switch: software block {'ON' if soft else 'off'}, hardware switch {'ON (press the wireless key)' if hard else 'off'}")
+    print("== Firmware problems in the kernel log")
+    print("\n".join(firmware_errors()) or "(none)")
+    print("== Wi-Fi service (iwd) and the joiner")
+    print(run("systemctl", "is-active", "iwd", "w3bs-live-wifi").replace("\n", " ").strip())
+    try:
+        iwd = Iwd()
+        for path, name in iwd.stations():
+            state, ssid, sec = iwd.connected(path)
+            print(f"{name}: {state} {ssid} {sec}".rstrip())
+            iwd.scan(path)
+            nets = iwd.networks(path)
+            print(f"== Networks {name} sees ({len(nets)})")
+            for n in nets:
+                print(f'  {n["signal"]:.0f} dBm  {n["security"]:<5} {n["ssid"]}')
+    except GLib.Error as e:
+        print(f"iwd does not answer: {error_text(e)}")
+    print("== Addresses")
+    print(run("ip", "-br", "addr").strip())
+    print("== Internet (the Debian mirror):", "answers" if mirror_answers(8) else "NO ANSWER")
+    print("== Last lines of the joiner's log")
+    print(run("journalctl", "-b", "-u", "w3bs-live-wifi", "-n", "15", "--no-pager", "-o", "cat").strip())
+    return 0
+
+
 def cmdline_off():
     try:
         return "w3bs.wifi=off" in open("/proc/cmdline").read().split()
@@ -276,24 +419,16 @@ def auto(once=False, force=False, verify=True):
                 iwd = iwd or Iwd()
             except GLib.Error:
                 iwd = None
-    # A plugged-in cable wins: give DHCP on it a moment before looking at Wi-Fi at all.
-    if not force and wired_carrier():
-        for _ in range(10):
-            if default_route_other_than({n for _, n in iwd.stations()}):
-                break
-            time.sleep(2)
     failed = {}  # ssid -> time it last failed (no internet behind it)
     rounds = 0
     while True:
         rounds += 1
         joined = False
         try:
+            unblock()
             stations = iwd.stations()
-            names = {n for _, n in stations}
             if os.path.exists(MANUAL) and not force:
                 pass  # the user picked a network, or said no
-            elif not force and default_route_other_than(names):
-                pass  # wired internet: stay off public Wi-Fi
             else:
                 for path, name in stations:
                     state, ssid, _sec = iwd.connected(path)
@@ -360,6 +495,19 @@ def main(argv):
     cmd, rest = argv[0], argv[1:]
     if cmd == "auto":
         return auto(once="--once" in rest, force="--force" in rest, verify="--no-verify" not in rest)
+    if cmd == "summary":
+        wait = 0
+        if "--wait" in rest:
+            try:
+                wait = min(30, int(rest[rest.index("--wait") + 1]))
+            except (ValueError, IndexError):
+                wait = 0
+        line = summary(wait)
+        if line:
+            print(line)
+        return 0
+    if cmd == "doctor":
+        return doctor()
     try:
         iwd = Iwd()
         stations = iwd.stations()

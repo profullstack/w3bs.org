@@ -13,10 +13,13 @@ CI (`.github/workflows/os-debian.yml`) builds, tests and publishes `os-v1.2.<n>`
   (libnss-resolve: names resolve even though live-boot rewrites /etc/resolv.conf)
 - Wi-Fi (1.2.11): iwd plus firmware for the common cards (Intel, Realtek, Atheros/Qualcomm,
   Broadcom, MediaTek). `w3bs-live-wifi.service` (`w3bs-wifi auto`) joins the strongest **open
-  (public) network** in range by itself when no wired card is online, checks that the Debian
-  mirror really answers through it (a sign-in page does not count: that network is left and the
-  next one tried), and stays off Wi-Fi while a cable is online. Networks with a password are
-  picked in the installers. Off: the boot option `w3bs.wifi=off`, or `--no-wifi`
+  (public) network** in range by itself, cable or no cable (1.2.12: Wi-Fi is on from the start,
+  the radio is unblocked), and checks that the Debian mirror really answers through it (a sign-in
+  page does not count: that network is left and the next one tried). The first screen always
+  says where Wi-Fi stands (`w3bs-wifi summary`: connected, looking, switched off by the laptop's
+  key, or a card with no driver), and the second screen of both installers is where a network is
+  switched or its password typed. `w3bs-wifi doctor` prints the card, driver, firmware errors,
+  radio switch, networks in range and the joiner's log. Off: `w3bs.wifi=off`, or `--no-wifi`
 - SSH on by default: random one-time root password (w3bs-live-ssh.service), shown on tty1 with
   `ssh root@<address>`; tty1 and ttyS0 log root in on the machine's own consoles
 - tty1 asks how to install: **1 graphical** (default when there is a display adapter), 2 text,

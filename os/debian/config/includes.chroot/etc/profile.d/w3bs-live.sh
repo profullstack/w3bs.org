@@ -3,6 +3,8 @@ if [ "$(id -u)" = 0 ] && [ "$(tty 2>/dev/null)" = /dev/tty1 ] && [ -z "${W3BS_OS
 	export W3BS_OS_OFFERED=1
 	clear 2>/dev/null
 	printf '\n  W3BS OS %s installer (Debian 13)\n\n' "$(cat /etc/w3bs-os-version 2>/dev/null)"
+	# Wi-Fi is on from the start; give the card and the join a few seconds before the addresses are read.
+	_wifi=$(w3bs-wifi summary --wait 12 2>/dev/null | fold -s -w 76 | sed '2,$s/^/  /')
 	_pw=$(cat /run/w3bs-live-ssh-password 2>/dev/null)
 	_addrs=$(ip -o addr show scope global 2>/dev/null | awk '{ sub(/\/.*/, "", $4); print $4 }')
 	if [ -n "$_addrs" ]; then
@@ -13,11 +15,8 @@ if [ "$(id -u)" = 0 ] && [ "$(tty 2>/dev/null)" = /dev/tty1 ] && [ -z "${W3BS_OS
 		printf '  No network address yet (DHCP and IPv6 keep trying).\n\n'
 	fi
 	# Wi-Fi: an open network is joined without asking; one with a password is picked in the installer.
-	if [ -n "$(ls -d /sys/class/net/*/wireless 2>/dev/null)" ]; then
-		_wifi=$(w3bs-wifi status 2>/dev/null | awk -F '\t' '$2 == "connected" { print $4 " (" $3 ")"; exit }')
-		if [ -n "$_wifi" ]; then printf '  Wi-Fi: connected to %s\n\n' "$_wifi"
-		else printf '  Wi-Fi: looking for an open network; the installer lists the ones with a password.\n\n'; fi
-	fi
+	# Never silent on a machine with a Wi-Fi card: connected, looking, switched off, or no driver.
+	[ -n "$_wifi" ] && printf '  %s\n\n' "$_wifi"
 	# The first question: the graphical installer (default with a display) or the text one.
 	_def=1; ls /sys/class/drm/card[0-9]*/device >/dev/null 2>&1 || _def=2
 	printf '  How do you want to install? (it erases a disk you choose, after a review)\n'

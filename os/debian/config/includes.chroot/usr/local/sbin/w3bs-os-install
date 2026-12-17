@@ -277,7 +277,10 @@ if [ -z "$STATIC_IP$STATIC_IP6" ] && [ -r /run/w3bs-net.env ]; then
 fi
 IFACES=$(wired_interfaces | tr '\n' ' ')
 WIFI_IFACES=$(wifi_interfaces | tr '\n' ' ')
-[ -n "$IFACES$WIFI_IFACES" ] || fail "no network interface found (wired or Wi-Fi)"
+WIFI_ASKED=""
+[ -n "$IFACES$WIFI_IFACES" ] || fail "no network interface found (wired or Wi-Fi). $(w3bs-wifi summary 2>/dev/null)"
+# A Wi-Fi card this system cannot drive: say so now, not after a minute of waiting.
+[ -n "$WIFI_IFACES" ] || { _ws=$(w3bs-wifi summary 2>/dev/null); [ -z "$_ws" ] || say "$_ws"; }
 [ -n "$NET_IFACE" ] || NET_IFACE=$(echo $IFACES $WIFI_IFACES | cut -d' ' -f1)
 # Wi-Fi. The live system (w3bs-live-wifi) has already joined an open network if nothing wired was
 # online; --wifi names one instead, --no-wifi leaves it and stays off Wi-Fi.
@@ -289,6 +292,20 @@ if [ -n "$WIFI_IFACES" ]; then
 		say "Joining the Wi-Fi network \"$WIFI_SSID\" ..."
 		w3bs-wifi connect "$WIFI_SSID" ${WIFI_PASS_FILE:+--passphrase-file "$WIFI_PASS_FILE"} 2>>"$LOG" \
 			|| fail "cannot join the Wi-Fi network \"$WIFI_SSID\": $(tail -n 1 "$LOG" | sed 's/^w3bs-wifi: //')"
+	elif [ -z "$DEFAULTS" ] && [ -t 0 ]; then
+		# The Wi-Fi step, before any other question: keep the network in use, or pick another
+		# and type its password.
+		say "Wi-Fi"
+		say "  $(w3bs-wifi summary --wait 5 2>/dev/null)"
+		_w=$(wifi_current | cut -f1)
+		if [ -n "$_w" ]; then
+			ask _sw "  Keep \"$_w\"? Enter: keep it, s: switch to another network" ""
+			case "$_sw" in s*|S*) wifi_menu ;; esac
+		else
+			wifi_menu
+		fi
+		WIFI_ASKED=1
+		say ""
 	fi
 elif [ -n "$WIFI_SSID" ]; then
 	fail "--wifi: this machine has no Wi-Fi card the live system can drive"
@@ -319,6 +336,7 @@ elif ! net_ok; then
 	# Wi-Fi takes longer than a cable: a scan, the join, then DHCP.
 	for _i in $(seq 1 $( [ -n "$WIFI_IFACES" ] && [ -z "$NO_WIFI" ] && echo 30 || echo 15 )); do net_ok && break; sleep 2; done
 	if ! net_ok && [ -n "$WIFI_IFACES" ] && [ -z "$NO_WIFI" ] && [ -z "$DEFAULTS" ] && [ -t 0 ]; then
+		[ -z "$WIFI_ASKED" ] || say "Still no internet through that network."
 		say "No internet yet, and no open Wi-Fi network that works."
 		if wifi_menu; then
 			say "Waiting for an address on the Wi-Fi network ..."
