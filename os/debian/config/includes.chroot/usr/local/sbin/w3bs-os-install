@@ -71,6 +71,12 @@ log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$LOG" 2>/dev/null; }
 step() { printf '\n==> %s\n' "$*"; log "STEP $*"; }
 fail() {
 	printf '\n%s: INSTALL FAILED: %s\n' "$PROG" "$*" >&2
+	# The reason, on screen: the last things the failing tool said (the full log is in RAM only).
+	if [ -s "$LOG" ]; then
+		printf '\nWhat the system said (last lines of %s):\n' "$LOG" >&2
+		grep -v -E ' STEP | wifi packages: ' "$LOG" 2>/dev/null | tail -n 12 | cut -c1-200 | sed 's/^/  | /' >&2
+		printf '\n' >&2
+	fi
 	printf 'W3BS OS was NOT installed completely. Details: %s\n' "$LOG" >&2
 	log "FAILED: $*"
 	cleanup
@@ -482,16 +488,50 @@ if grep -q toram /proc/cmdline; then
 	done
 	swapoff -a 2>/dev/null
 fi
+# Let go of the disk before touching it. A machine that had an OS, or an install attempt that
+# stopped halfway, leaves swap, mounts, an open LUKS volume, LVM or RAID on it, and then the kernel
+# refuses the new partition table ("device busy") or keeps the old partitions.
+release_disk() {
+	local d=${DISK#/dev/} p dm
+	log "disk before: $(lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS,MODEL "$DISK" 2>&1 | tr '\n' ';')"
+	log "disk: rotational=$(cat "/sys/block/$d/queue/rotational" 2>/dev/null) ro=$(cat "/sys/block/$d/ro" 2>/dev/null) removable=$(cat "/sys/block/$d/removable" 2>/dev/null)"
+	for p in $(lsblk -lnpo NAME "$DISK" 2>/dev/null | tac); do
+		swapoff "$p" 2>/dev/null
+		findmnt -rn -S "$p" -o TARGET 2>/dev/null | sort -r | while read -r m; do umount -l "$m" >>"$LOG" 2>&1; done
+	done
+	vgchange -an >>"$LOG" 2>&1
+	for dm in $(lsblk -lnpo NAME,TYPE "$DISK" 2>/dev/null | awk '$2 == "crypt" || $2 == "lvm" || $2 == "dm" { print $1 }' | tac); do
+		cryptsetup close "$dm" >>"$LOG" 2>&1 || dmsetup remove --force "$dm" >>"$LOG" 2>&1
+	done
+	for p in $(lsblk -lnpo NAME,TYPE "$DISK" 2>/dev/null | awk '$2 ~ /^raid|^md/ { print $1 }' | sort -u); do
+		command -v mdadm >/dev/null 2>&1 && mdadm --stop "$p" >>"$LOG" 2>&1
+	done
+	udevadm settle 2>/dev/null
+}
+release_disk
+[ "$(cat "/sys/block/${DISK#/dev/}/ro" 2>/dev/null)" != 1 ] || fail "$DISK is read-only (a write-protect switch, or a failing drive that locked itself)"
+# Signatures on the old partitions first (an old LUKS, LVM or RAID header would be found again
+# inside the new partitions), then on the disk.
+for p in $(lsblk -lnpo NAME "$DISK" 2>/dev/null | tail -n +2); do wipefs -a "$p" >>"$LOG" 2>&1; done
 wipefs -a "$DISK" >>"$LOG" 2>&1
-sfdisk --quiet --wipe always "$DISK" >>"$LOG" 2>&1 <<EOF || fail "cannot partition $DISK"
+sfdisk --quiet --wipe always --wipe-partitions always "$DISK" >>"$LOG" 2>&1 <<EOF || fail "cannot partition $DISK"
 label: gpt
 size=1MiB, type=21686148-6449-6E6F-744E-656564454649, name=bios
 size=512MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=efi
 size=1GiB, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=boot
 type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=root
 EOF
-partprobe "$DISK" 2>/dev/null; udevadm settle 2>/dev/null; sleep 1
 P_EFI=$(part "$DISK" 2) P_BOOT=$(part "$DISK" 3) P_ROOT=$(part "$DISK" 4)
+# The kernel has to take the new table and udev has to make the four device nodes: on a real
+# NVMe, eMMC or USB disk that is not instant, and formatting a node that is not there yet fails.
+for _i in $(seq 1 20); do
+	blockdev --rereadpt "$DISK" 2>/dev/null || partprobe "$DISK" 2>/dev/null
+	udevadm settle 2>/dev/null
+	[ -b "$P_EFI" ] && [ -b "$P_BOOT" ] && [ -b "$P_ROOT" ] && break
+	sleep 1
+done
+[ -b "$P_ROOT" ] || fail "the new partitions of $DISK did not appear ($(lsblk -lno NAME "$DISK" 2>/dev/null | tr '\n' ' ')): the kernel still holds the old layout. Reboot the installer and try again"
+log "disk after: $(lsblk -o NAME,SIZE,TYPE "$DISK" 2>&1 | tr '\n' ';')"
 mkfs.vfat -F 32 -n EFI "$P_EFI" >>"$LOG" 2>&1 || fail "cannot format $P_EFI"
 mkfs.ext4 -q -F -L boot "$P_BOOT" >>"$LOG" 2>&1 || fail "cannot format $P_BOOT"
 ROOTDEV=$P_ROOT
