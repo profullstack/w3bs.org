@@ -1,6 +1,12 @@
 // w3bs.org/fleet: renders the signed-in person's fleet (joined machines merged with the
 // OpenDevice inventory, through @profullstack/fleet on the server) and refreshes every 10 s.
-import { bytes, volumeRows } from './fleet-volumes.js';
+import {
+  bytes,
+  cleanVolumeRows,
+  itemVolume,
+  reportVolumeLines,
+  volumeRows,
+} from './fleet-volumes.js';
 
 const data = JSON.parse(document.getElementById('fleet-data').textContent);
 const list = document.getElementById('fleet-list');
@@ -991,6 +997,17 @@ async function showClean(id) {
         textContent: `Last clean ${ago(st.applied.created_at)}: freed ${GB(st.applied.freedBytes)}.`,
       }),
     );
+  // What that clean freed on each filesystem (the root and every attached volume), with
+  // the free space before and after.
+  const freedRows = cleanVolumeRows(st.applied);
+  if (freedRows.length)
+    parts.push(
+      el(
+        'ul',
+        { className: 'fleet-clean-volumes muted' },
+        freedRows.map((v) => el('li', { textContent: v.text })),
+      ),
+    );
   const items = st.report?.items ?? [];
   const safe = items.filter((i) => i.safety === 'safe' && i.eligible);
   const fresh = st.report && Date.now() - Date.parse(st.report.created_at) < 60 * 60_000;
@@ -1006,6 +1023,8 @@ async function showClean(id) {
         textContent: `Report ${ago(st.report.created_at)}: ${items.length} items, ${safe.length} safe to free now.${fresh ? '' : ' Older than an hour: make a new report before cleaning.'}`,
       }),
     );
+    for (const line of reportVolumeLines(st.report))
+      parts.push(el('p', { className: 'muted', textContent: line }));
     parts.push(
       el('div', { className: 'table-wrap' }, [
         el('table', { className: 'platform-table fleet-clean-table' }, [
@@ -1037,6 +1056,13 @@ async function showClean(id) {
                 el('td', {}, [
                   el('strong', { textContent: i.title }),
                   i.path ? el('div', { className: 'muted break', textContent: i.path }) : null,
+                  itemVolume(st.report, i)
+                    ? el('span', {
+                        className: 'pill',
+                        textContent: `on ${itemVolume(st.report, i)}`,
+                        title: 'On an attached volume',
+                      })
+                    : null,
                 ]),
                 el('td', {
                   className: 'muted',
@@ -1067,7 +1093,7 @@ cleanForm?.addEventListener('submit', async (event) => {
   if (
     mode === 'run' &&
     !confirm(
-      `Run diskpush clean run --apply on ${name}?\n\nIt frees every eligible item DiskPush finds: caches, rotated logs, old unused images, stale partial files, and build output idle for days. Databases, backups, volumes and containers are never removed.`,
+      `Run diskpush clean run --apply on ${name}?\n\nIt frees every eligible item DiskPush finds, on the system disk and on every attached volume: caches, rotated logs, old unused images, stale partial files, and build output idle for days. Databases, backups, volumes and containers are never removed; on an attached volume, c0mpute data, Docker and database data, archives, deployed sites, downloads and .config trees are never touched.`,
     )
   )
     return;

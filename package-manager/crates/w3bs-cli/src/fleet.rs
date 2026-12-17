@@ -724,9 +724,41 @@ fn find_diskpush() -> Option<String> {
     home().map(|h| h.join(".local/bin/diskpush")).filter(|p| p.is_file()).map(|p| p.display().to_string())
 }
 
-/// What the page needs from a DiskPush report: the filesystems, every item with its safety
-/// class and reason, the totals and the plan. The full report (top directories, writers,
-/// growth) stays on the machine.
+/// DiskPush's attached volumes (a report's `attachedVolumes`): mount, device, size, free
+/// space, and the top-level directories that are off limits on each. Bounded like the rest.
+fn compact_volumes(v: &Value) -> Vec<Value> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .take(crate::volumes::MAX_VOLUMES)
+                .map(|x| {
+                    let kept: Vec<Value> = x["kept"].as_array().map(|k| k.iter().take(64).cloned().collect()).unwrap_or_default();
+                    json!({ "mount": x["mount"], "device": x["device"], "fs": x["fs"], "sizeBytes": x["sizeBytes"], "availBytes": x["availBytes"], "large": x["large"], "kept": kept })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// What a clean freed, in one line: the total, then each filesystem that freed something
+/// with its free space before and after (`volumes`, from diskpush 0.19; older ones give the
+/// total only).
+pub fn freed_summary(v: &Value) -> String {
+    let gb = |x: &Value| x.as_f64().map(|b| format!("{:.2} GB", b / 1e9)).unwrap_or_else(|| "?".into());
+    let mut line = format!("freed about {}", gb(&Value::from(v["freedBytes"].as_f64().unwrap_or(0.0))));
+    for x in v["volumes"].as_array().into_iter().flatten().take(crate::volumes::MAX_VOLUMES + 2) {
+        let Some(mount) = x["mount"].as_str() else { continue };
+        if x["attached"] != true && x["freedBytes"].as_f64().unwrap_or(0.0) <= 0.0 {
+            continue;
+        }
+        line.push_str(&format!("; {}: freed {} ({} -> {} free)", mount.chars().take(256).collect::<String>(), gb(&x["freedBytes"]), gb(&x["beforeAvailBytes"]), gb(&x["afterAvailBytes"])));
+    }
+    line
+}
+
+/// What the page needs from a DiskPush report: the filesystems, the attached volumes, every
+/// item with its safety class, reason and the volume it is on, the totals and the plan. The
+/// full report (top directories, writers, growth) stays on the machine.
 pub fn compact_report(v: &Value) -> Value {
     let items: Vec<Value> = v["items"]
         .as_array()
@@ -737,14 +769,14 @@ pub fn compact_report(v: &Value) -> Value {
                     json!({
                         "id": i["id"], "title": i["title"], "path": i["path"], "category": i["category"],
                         "bytes": i["bytes"], "upTo": i["upTo"], "safety": i["safety"], "eligible": i["eligible"],
-                        "why": i["why"], "suggested": i["suggested"],
+                        "why": i["why"], "suggested": i["suggested"], "volume": i["volume"],
                     })
                 })
                 .collect()
         })
         .unwrap_or_default();
     json!({
-        "target": v["target"], "at": v["at"], "filesystems": v["filesystems"], "items": items,
+        "target": v["target"], "at": v["at"], "filesystems": v["filesystems"], "attachedVolumes": compact_volumes(&v["attachedVolumes"]), "items": items,
         "totals": v["totals"], "plan": v["plan"],
         "warnings": v["warnings"].as_array().map(|w| w.iter().take(20).cloned().collect::<Vec<_>>()).unwrap_or_default(),
         "docker": v["docker"],
@@ -802,8 +834,8 @@ pub fn clean_result(allow: bool, kind: &str, ids: &[String], exe: &str, sink: Op
             (Some(r), line)
         }
         (Some(v), _) => {
-            let freed = v["freedBytes"].as_f64().unwrap_or(0.0);
-            (Some(json!({ "freedBytes": v["freedBytes"], "results": v["results"], "stopped": v["stopped"], "locked": v["locked"], "ids": ids })), format!("freed about {:.2} GB", freed / 1e9))
+            let volumes: Vec<Value> = v["volumes"].as_array().map(|a| a.iter().take(crate::volumes::MAX_VOLUMES + 2).cloned().collect()).unwrap_or_default();
+            (Some(json!({ "freedBytes": v["freedBytes"], "volumes": volumes, "results": v["results"], "stopped": v["stopped"], "locked": v["locked"], "ids": ids })), freed_summary(v))
         }
         (None, _) => (None, String::new()),
     };
@@ -1837,5 +1869,48 @@ mod stream_tests {
         assert!(c.get("topDirs").is_none());
         assert_eq!(c["items"][0]["safety"], "safe");
         assert!(c["items"][0].get("step").is_none());
+        // A diskpush from before attached volumes: none listed, and the item has no volume.
+        assert_eq!(c["attachedVolumes"], json!([]));
+        assert!(c["items"][0]["volume"].is_null());
+    }
+
+    #[test]
+    fn report_keeps_each_items_volume_and_the_attached_volumes() {
+        let full = json!({
+            "target": "local",
+            "attachedVolumes": [{ "mount": "/mnt/vdb", "device": "/dev/vdb1", "fs": "ext4", "sizeBytes": 4e12, "availBytes": 4e10, "large": true, "kept": [{ "path": "/mnt/vdb/c0mpute", "reason": "c0mpute data" }], "extra": 1 }],
+            "items": [
+                { "id": "build:/mnt/vdb/src/x/target", "bytes": 9, "safety": "safe-if-idle", "eligible": true, "volume": "/mnt/vdb" },
+                { "id": "cache:npm", "bytes": 5, "safety": "safe", "eligible": true, "volume": "/" },
+            ],
+        });
+        let c = compact_report(&full);
+        assert_eq!(c["items"][0]["volume"], "/mnt/vdb");
+        assert_eq!(c["items"][1]["volume"], "/");
+        assert_eq!(c["attachedVolumes"][0]["mount"], "/mnt/vdb");
+        assert_eq!(c["attachedVolumes"][0]["kept"][0]["reason"], "c0mpute data");
+        assert!(c["attachedVolumes"][0].get("extra").is_none());
+        let forty: Vec<Value> = (0..40).map(|n| json!({ "mount": format!("/mnt/{n}") })).collect();
+        let many = json!({ "attachedVolumes": forty });
+        assert_eq!(compact_report(&many)["attachedVolumes"].as_array().unwrap().len(), crate::volumes::MAX_VOLUMES);
+    }
+
+    #[test]
+    fn freed_summary_says_what_each_volume_freed() {
+        // An older diskpush: the total only.
+        assert_eq!(freed_summary(&json!({ "freedBytes": 2.5e9 })), "freed about 2.50 GB");
+        let v = json!({
+            "freedBytes": 8e9,
+            "volumes": [
+                { "mount": "/", "attached": false, "freedBytes": 2e9, "beforeAvailBytes": 1e10, "afterAvailBytes": 1.2e10, "items": 3 },
+                { "mount": "/home", "attached": false, "freedBytes": 0, "beforeAvailBytes": 5e9, "afterAvailBytes": 5e9, "items": 0 },
+                { "mount": "/mnt/vdb", "attached": true, "freedBytes": 6e9, "beforeAvailBytes": 4e10, "afterAvailBytes": 4.6e10, "items": 9 },
+                { "mount": "/mnt/idle", "attached": true, "freedBytes": 0, "beforeAvailBytes": null, "afterAvailBytes": null, "items": 0 },
+            ],
+        });
+        assert_eq!(
+            freed_summary(&v),
+            "freed about 8.00 GB; /: freed 2.00 GB (10.00 GB -> 12.00 GB free); /mnt/vdb: freed 6.00 GB (40.00 GB -> 46.00 GB free); /mnt/idle: freed 0.00 GB (? -> ? free)"
+        );
     }
 }

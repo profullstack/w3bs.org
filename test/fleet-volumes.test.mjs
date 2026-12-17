@@ -5,7 +5,13 @@ import assert from 'node:assert/strict';
 import { startServer } from '../src/server.mjs';
 import { openStore } from '../src/store.mjs';
 import { cleanVolumes, LARGE_VOLUME_BYTES, VOLUME_LIMITS } from '../src/fleet.mjs';
-import { bytes, volumeRows } from '../public/fleet-volumes.js';
+import {
+  bytes,
+  cleanVolumeRows,
+  itemVolume,
+  reportVolumeLines,
+  volumeRows,
+} from '../public/fleet-volumes.js';
 
 const ORIGIN = 'http://localhost:3000';
 const GIB = 1024 ** 3;
@@ -298,4 +304,61 @@ test('the page describes a volume: mount, size, free, and a mark on large ones',
   );
   // More free than total cannot be shown as a negative bar.
   assert.equal(volumeRows({ volumes: [{ mount: '/m', total: 10, available: 99 }] })[0].used_pct, 0);
+});
+
+test('a clean says what it freed on each filesystem, with free space before and after', () => {
+  assert.deepEqual(cleanVolumeRows(null), []);
+  assert.deepEqual(cleanVolumeRows({ freedBytes: 5 }), [], 'an older diskpush: the total only');
+  const rows = cleanVolumeRows({
+    freedBytes: 8 * GIB,
+    volumes: [
+      { mount: '/', attached: false, freedBytes: 2 * GIB, beforeAvailBytes: 10 * GIB, afterAvailBytes: 12 * GIB, items: 3 },
+      { mount: '/home', attached: false, freedBytes: 0, beforeAvailBytes: GIB, afterAvailBytes: GIB, items: 0 },
+      { mount: '/mnt/vdb', attached: true, freedBytes: 6 * GIB, beforeAvailBytes: 40 * GIB, afterAvailBytes: 46 * GIB, items: 1 },
+      { mount: '/mnt/idle', attached: true, freedBytes: 0, beforeAvailBytes: null, afterAvailBytes: null, items: 0 },
+      { mount: '<b>x</b>', attached: true, freedBytes: 1 },
+      null,
+      'x',
+    ],
+  });
+  assert.deepEqual(
+    rows.map((r) => r.text),
+    [
+      '/: freed 2.0 GB in 3 items; free space 10 GB → 12 GB',
+      '/mnt/vdb (attached volume): freed 6.0 GB in 1 item; free space 40 GB → 46 GB',
+      '/mnt/idle (attached volume): freed 0 B in 0 items; free space ? → ?',
+    ],
+  );
+  assert.deepEqual(
+    rows.map((r) => [r.mount, r.attached, r.freed]),
+    [
+      ['/', false, 2 * GIB],
+      ['/mnt/vdb', true, 6 * GIB],
+      ['/mnt/idle', true, 0],
+    ],
+  );
+});
+
+test('a report item says which attached volume it is on', () => {
+  const report = {
+    attachedVolumes: [
+      {
+        mount: '/mnt/vdb',
+        sizeBytes: 3600 * GIB,
+        availBytes: 40 * GIB,
+        kept: [
+          { path: '/mnt/vdb/c0mpute', reason: 'c0mpute data' },
+          { path: '/mnt/vdb/docker', reason: 'a Docker or containerd data root' },
+        ],
+      },
+    ],
+  };
+  assert.equal(itemVolume(report, { volume: '/mnt/vdb' }), '/mnt/vdb');
+  assert.equal(itemVolume(report, { volume: '/' }), null, 'the root filesystem is not a volume');
+  assert.equal(itemVolume(report, {}), null);
+  assert.equal(itemVolume({}, { volume: '/mnt/vdb' }), null, 'an older report lists no volumes');
+  assert.deepEqual(reportVolumeLines(report), [
+    'Attached volume /mnt/vdb: 40 GB free of 3.5 TB, cleaned too. Never touched there: c0mpute, docker.',
+  ]);
+  assert.deepEqual(reportVolumeLines({}), []);
 });

@@ -134,6 +134,15 @@ travel. Needs the
 agent on w3bs 0.1.29 or later (it reports `clean_run`); older agents are refused with a
 pointer to update.
 
+**Attached volumes.** With diskpush 0.19 or later the cleaner also works on every attached
+volume (the same disks the machine card lists: a real filesystem on a block device other
+than the root device, 10 GiB or more), with the same item classes and guards. On a volume,
+c0mpute data, Docker and database data, archives, deployed sites, downloads and `.config`
+trees are off limits whatever they hold, and nothing is reached through a symbolic link or
+across filesystems. Each report item says which volume it is on, and a clean says what it
+freed on the root filesystem and on each attached volume, with the free space of each before
+and after (on /fleet and in `w3bs fleet clean`; needs w3bs 0.1.31 to show it).
+
 It needs the machine's **Clean the disk** permission on /fleet (off by default) and the
 machine's local opt-in for remote tasks, `w3bs fleet allow-exec on`, on w3bs 0.1.26 or later.
 
