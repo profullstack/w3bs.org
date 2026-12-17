@@ -47,6 +47,11 @@ come with it, and the **Agentic Desktop Layer** (`w3bs-desktop`, glibc build in 
 `w3bs-de autostart` starts its broker and tray, and agent access stays OFF until the user turns it
 on.
 
+**Virtual machines (1.2.10).** `qemu-guest-agent` is in the base system: in a QEMU/KVM guest whose host
+offers the agent channel (hqvm does for every VM) the host can read and set the desktop's clipboard,
+so copy and paste work between the hqvm console and the machine you sit at. The service does not
+start on real hardware.
+
 **Login and fleet screen (1.2.7).** At boot greetd's `initial_session` logs the first user in on
 its own with `W3BS_LOCK_AT_START=1`: `w3bs-hyprland` runs hyprlock as soon as Hyprland is up, so
 the console shows a lock screen, never an open desktop (`--no-autologin` keeps the tuigreet
