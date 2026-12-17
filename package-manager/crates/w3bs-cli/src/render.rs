@@ -639,8 +639,25 @@ pub fn human(r: &OperationResult) {
             if r.data["apply"] == true {
                 if let Some(a) = st["applied"].as_object() {
                     println!("Freed {} ({} item(s)).", gb(&a["freedBytes"]), a.get("results").and_then(|x| x.as_array()).map(Vec::len).unwrap_or(0));
+                    // Per filesystem (diskpush 0.19+): the root, the home and every attached volume.
+                    for x in a.get("volumes").and_then(|x| x.as_array()).into_iter().flatten() {
+                        println!(
+                            "  {}{}: freed {} in {} item(s); free space {} -> {}",
+                            s(&x["mount"]),
+                            if x["attached"] == true { " (attached volume)" } else { "" },
+                            gb(&x["freedBytes"]),
+                            x["items"].as_u64().unwrap_or(0),
+                            gb(&x["beforeAvailBytes"]),
+                            gb(&x["afterAvailBytes"])
+                        );
+                    }
                 }
             } else if let Some(items) = st["report"]["items"].as_array() {
+                let attached: Vec<&str> = st["report"]["attachedVolumes"].as_array().into_iter().flatten().filter_map(|v| v["mount"].as_str()).collect();
+                for v in st["report"]["attachedVolumes"].as_array().into_iter().flatten() {
+                    let kept: Vec<String> = v["kept"].as_array().into_iter().flatten().filter_map(|k| k["path"].as_str().map(str::to_owned)).collect();
+                    println!("Attached volume {}: {} free of {}{}", s(&v["mount"]), gb(&v["availBytes"]), gb(&v["sizeBytes"]), if kept.is_empty() { String::new() } else { format!("; never touched: {}", kept.join(", ")) });
+                }
                 let mut safe = 0.0;
                 for i in items {
                     let mark = match (i["safety"].as_str(), i["eligible"] == true) {
@@ -649,7 +666,8 @@ pub fn human(r: &OperationResult) {
                         (Some("human"), _) => "HUMAN",
                         _ => "kept ",
                     };
-                    println!("  {mark} {:>9}  {}  {}", gb(&i["bytes"]), s(&i["title"]), i["path"].as_str().unwrap_or(""));
+                    let on = i["volume"].as_str().filter(|m| attached.contains(m)).map(|m| format!("  [on {m}]")).unwrap_or_default();
+                    println!("  {mark} {:>9}  {}  {}{on}", gb(&i["bytes"]), s(&i["title"]), i["path"].as_str().unwrap_or(""));
                 }
                 println!("Safe to free now: {}. Free it with: w3bs fleet clean {} --apply", gb(&Value::from(safe)), s(&r.data["machine"]));
                 println!("HUMAN items (databases, backups, volumes, containers) are never removed; IDLE? items need a closer look.");

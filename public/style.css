@@ -3339,6 +3339,11 @@ footer.pfs-footer p {
 .fleet-clean-freed {
   font-weight: 600;
 }
+.fleet-clean-volumes {
+  margin: 0 0 0.75rem;
+  padding-left: 1.1rem;
+  font-size: 0.9em;
+}
 
 /* Fleet: page IA. Header actions, sticky section nav, one Devices section, collapsible explainers. */
 .fleet-page-head > .actions {
