@@ -57,6 +57,9 @@ try:
         check("live static network from the cloud-init seed", "CIDATA_LIVE=1" in n, n)
     _, n = vm.sh("systemctl is-enabled ifup@.service networking.service 2>&1 | grep -c masked | sed 's/^/IFUPDOWN_MASKED=/'; pgrep -c 'dhclient|dhcpcd' | sed 's/^/DHCPCLIENTS=/'", 60)
     check("live network is systemd-networkd only (no ifupdown DHCP client)", "IFUPDOWN_MASKED=2" in n and "DHCPCLIENTS=0" in n, n)
+    # A .network file networkd (its own user) cannot read is skipped with one log line, and the card is "unmanaged".
+    _, n = vm.sh("journalctl -b -u systemd-networkd --no-pager | grep -c 'Failed to open' | sed 's/^/NETWORKD_UNREADABLE=/'", 60)
+    check("live networkd reads every .network file (modes)", "NETWORKD_UNREADABLE=0" in n, n)
     check("live ssh one-time password", re.search(r"\b[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}\b", o) is not None, o)
     vm.screenshot(os.path.join(a.out, f"live-{a.firmware}.png"))
     _, n = vm.sh("systemctl is-enabled iwd w3bs-live-wifi | tr '\\n' ' ' | sed 's/^/WIFI_UNITS=/'; echo; "
@@ -68,7 +71,7 @@ try:
         # which iwd must leave alone), wlan2 the machine's own Wi-Fi card.
         vm.sh("mkdir -p /etc/systemd/system/iwd.service.d && printf '[Service]\\nExecStart=\\nExecStart=/usr/libexec/iwd -I wlan0,wlan1\\n' "
               "> /etc/systemd/system/iwd.service.d/test.conf && systemctl daemon-reload && systemctl stop iwd; "
-              "modprobe mac80211_hwsim radios=3; sleep 3; systemctl start iwd", 120)
+              "modprobe mac80211_hwsim radios=3; sleep 3; systemctl start iwd; systemctl restart w3bs-live-wifi", 120)
         rc, o = vm.sh("apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq hostapd >/dev/null 2>&1; "
                       "systemctl stop hostapd 2>/dev/null; rfkill unblock all; "
                       "printf 'interface=wlan0\\ndriver=nl80211\\nssid=W3BS Open Test\\nhw_mode=g\\nchannel=1\\n' > /tmp/open.conf; "
@@ -76,15 +79,16 @@ try:
                       "hostapd -B /tmp/open.conf /tmp/psk.conf >/tmp/hostapd.log 2>&1; echo HOSTAPD=$?", 600)
         check("wifi rig: hostapd runs an open and a password network", "HOSTAPD=0" in o, o)
         time.sleep(30)  # the service's own rounds: with the cable online it must stay off Wi-Fi
-        _, o = vm.sh("w3bs-wifi list | tr '\\t' '|' | sed 's/^/NET=/'; w3bs-wifi status | tr '\\t' '|' | sed 's/^/ST=/'", 120)
+        _, o = vm.sh("w3bs-wifi list | tr '\\t' '|' | sed 's/^/NET=/'; w3bs-wifi status | tr '\\t' '|' | sed 's/^/ST=/'; systemctl is-active w3bs-live-wifi | sed 's/^/SVC=/'", 120)
         check("wifi list: both networks, open and password told apart",
               re.search(r"NET=\d\|open\|[^|]*\|W3BS Open Test", o) is not None and re.search(r"NET=\d\|psk\|[^|]*\|W3BS-Secure", o) is not None, o)
-        check("wifi stays off while a cable is online", "ST=wlan2|disconnected" in o, o)
+        check("wifi stays off while a cable is online (the service is running)", "ST=wlan2|disconnected" in o and "SVC=active" in o, o)
         _, o = vm.sh("w3bs-wifi auto --once --force; echo AUTO=$?; w3bs-wifi status | tr '\\t' '|' | sed 's/^/ST=/'; sed 's/^/JOINED=/' /run/w3bs-wifi.auto", 240)
         check("wifi: the open network is joined by itself", "AUTO=0" in o and "ST=wlan2|connected|open|W3BS Open Test" in o and "JOINED=W3BS Open Test" in o, o)
         _, o = vm.sh("printf 'not-the-password\\n' > /tmp/wbad; printf 'w3bs-wifi-pass\\n' > /tmp/wpw; "
                      "w3bs-wifi connect W3BS-Secure --passphrase-file /tmp/wbad; echo BAD=$?; ls /var/lib/iwd | grep -c Secure | sed 's/^/BADKEPT=/'", 240)
         check("wifi: a wrong password fails and is not remembered", "BAD=1" in o and "BADKEPT=0" in o, o)
+    if a.gui:
 
         # The real first screen on tty1: 1 = the graphical installer; it clicks through by itself
         # (W3BS_GUI_AUTOWALK, read by w3bs-os-install-gui) with the test password.

@@ -261,9 +261,22 @@ def auto(once=False, force=False, verify=True):
         if once:
             break
         time.sleep(2)
-    if not iwd or not iwd.stations():
-        log("no Wi-Fi card: nothing to do")
-        return 3 if once else 0
+    def have_card():
+        try:
+            return bool(iwd and iwd.stations())
+        except GLib.Error:
+            return False
+    if not have_card():
+        if once:
+            log("no Wi-Fi card: nothing to do")
+            return 3
+        log("no Wi-Fi card yet: waiting for one (a USB adapter can be plugged in later)")
+        while not have_card():
+            time.sleep(30)
+            try:
+                iwd = iwd or Iwd()
+            except GLib.Error:
+                iwd = None
     # A plugged-in cable wins: give DHCP on it a moment before looking at Wi-Fi at all.
     if not force and wired_carrier():
         for _ in range(10):
