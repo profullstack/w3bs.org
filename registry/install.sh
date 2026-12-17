@@ -34,8 +34,8 @@ w3bs_main() {
   MANAGER_REPO_URL='https://w3bs.org/repo/'
   MANAGER_FINGERPRINT='sha256:48d521f7610117c95cc782982e5c05b641b18bdfa8e48b36a634186133bc766f'
   MANAGER_DOWNLOAD_BASE='https://github.com/profullstack/w3bs.org/releases/download'
-  MANAGER_VERSION='0.1.30'
-  MANAGER_SHA256S='x86_64-unknown-linux-gnu=046daa499fccc874c4f3fd547a19f117564e613f76a6385b1e09c75a2c36dc72 aarch64-unknown-linux-gnu=54f1725a797fb60365527101f40ca7668a32a6eb39bcfa967578a286634265be x86_64-unknown-linux-musl=a6288ed69fe0ae4d80ac45665a8d0d9eb35b01b505e567054446aa33c3cd996c aarch64-unknown-linux-musl=3c51fe3521b6976b2177070aa06c2f5e7ad54a5204c063cb2dd305e06da326e3 x86_64-apple-darwin=312a9cd3e424d86566f8bd19f71eda5c3e8aead6f2dbdcb3d9a61e5ce30b351f aarch64-apple-darwin=98d55151e9cc7eeb300b26402915a494c3f2a3d8147e2962c89c52bfc5b9a52f'
+  MANAGER_VERSION='0.1.31'
+  MANAGER_SHA256S='x86_64-unknown-linux-gnu=4138fca9f3ce19b2a9b703fe1634389ea18c5222ef9bf44622a844485cb08d61 aarch64-unknown-linux-gnu=a12ad8a45849719037630b97e8360c31ff43725841b7a3538b705b5f90930186 x86_64-unknown-linux-musl=7a2f381ae9085ab230c901c2c3a28737bc3c159482e4e0043b286e94416a8199 aarch64-unknown-linux-musl=63f6aa67e5ae73beeb7fdfb2a6e9f25eda7b4fa1b0b7a2eaaaebc124daaaa1c8 x86_64-apple-darwin=be6ece41c0ae43494e7affbd01c7ff2d1b255d54de3ffe5fee2bc97df74462c2 aarch64-apple-darwin=a7da189b324fae0a3a8918b49dd139f301113b6cec3fee74d7fcaae79f6d3a95'
 
   say() { printf '%s\n' "$*" >&2; }
   die() { say "w3bs installer: $*"; exit "${2:-4}"; }
