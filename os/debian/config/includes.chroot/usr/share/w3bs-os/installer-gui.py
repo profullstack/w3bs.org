@@ -843,7 +843,7 @@ class Installer(Gtk.ApplicationWindow):
             self.done_text.set_text(msg)
         else:
             self.done_title.set_text("The install failed.")
-            tail = self.logbuf.get_text(self.logbuf.get_start_iter(), self.logbuf.get_end_iter(), False).splitlines()[-8:]
+            tail = self.logbuf.get_text(self.logbuf.get_start_iter(), self.logbuf.get_end_iter(), False).splitlines()[-20:]
             self.done_text.set_text("Nothing was reported as installed. Last lines of the log "
                                     "(full log: /var/log/w3bs-os-install.log):\n\n" + "\n".join(tail))
         self.show_page()

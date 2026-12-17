@@ -112,6 +112,15 @@ try:
             _, t = vm.sh("tail -40 /var/log/w3bs-os-install.log; tail -20 /var/log/w3bs-os-install-gui.log", 60); print(t)
     else:
         vm.sh("printf 'w3bs-test-pass\\n' > /tmp/pw; printf 'w3bs-luks-pass\\n' > /tmp/lk", 30)
+        if a.encrypt:
+            # A disk that is in use, like a machine that had an OS or an install that stopped
+            # halfway: swap on, a mounted filesystem, an open LUKS volume. The installer must
+            # let go of all three and install anyway.
+            _, d = vm.sh("printf 'label: gpt\\nsize=1GiB\\nsize=1GiB\\nsize=4GiB\\n' | sfdisk -q /dev/vda; udevadm settle; sleep 2; "
+                         "mkswap -q /dev/vda1 && swapon /dev/vda1; mkfs.ext4 -q -F /dev/vda2 && mkdir -p /mnt/old && mount /dev/vda2 /mnt/old; "
+                         "printf 'old-pass' | cryptsetup luksFormat --batch-mode --key-file=- /dev/vda3 && printf 'old-pass' | cryptsetup open --key-file=- /dev/vda3 oldroot; "
+                         "lsblk -o NAME,TYPE,MOUNTPOINTS /dev/vda | grep -c -E 'crypt|SWAP|/mnt/old' | sed 's/^/DIRTY=/'", 300)
+            check("disk rig: swap on, a mount and an open LUKS volume on the target disk", "DIRTY=3" in d, d)
         flags = "--passphrase-file /tmp/lk" if a.encrypt else "--no-encrypt"
         flags += " --desktop hyprland" if a.desktop else " --server"
         if a.wifi:
