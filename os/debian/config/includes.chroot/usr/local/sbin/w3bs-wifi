@@ -1,0 +1,414 @@
+#!/usr/bin/python3 -I
+"""W3BS OS live system: Wi-Fi through iwd (D-Bus), for the service and both installers.
+
+  w3bs-wifi auto [--once] [--force] [--no-verify]   join open (public) networks by itself
+  w3bs-wifi list [--no-scan]       networks in range: SIGNAL<TAB>SECURITY<TAB>STATE<TAB>SSID
+  w3bs-wifi connect SSID [--passphrase-file FILE]
+  w3bs-wifi disconnect             leave the network and stop joining open ones
+  w3bs-wifi status                 DEVICE<TAB>STATE<TAB>SECURITY<TAB>SSID per Wi-Fi card
+  w3bs-wifi devices                the Wi-Fi cards iwd drives
+
+`auto` is w3bs-live-wifi.service. A machine with no wired internet joins the strongest open
+network in range, checks that the Debian mirror really answers through it (a captive portal
+does not count: the network is left and the next one tried), and stays quiet once anything
+is online. Networks with a password are never guessed: `connect` joins them, and iwd then
+remembers them. Wired cards keep priority (lower route metric, see 25-wireless.network).
+Off: the kernel option w3bs.wifi=off, or `w3bs-wifi disconnect`.
+
+Exit: 0 done, 1 failed (the reason is on stderr), 3 no Wi-Fi card.
+"""
+import json, os, re, subprocess, sys, time, urllib.request
+
+import gi
+from gi.repository import Gio, GLib
+
+BUS = "net.connman.iwd"
+STATE_DIR = "/var/lib/iwd"
+MANUAL = "/run/w3bs-wifi.manual"   # the user chose (or left) a network: auto stays out of it
+JOINED = "/run/w3bs-wifi.auto"     # the open network auto joined, for the installers to show
+MIRROR_PROBE = os.environ.get("W3BS_WIFI_PROBE", "http://deb.debian.org/debian/dists/trixie/Release")
+
+
+def log(msg):
+    print(f"w3bs-wifi: {msg}", file=sys.stderr, flush=True)
+
+
+class Iwd:
+    def __init__(self):
+        self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+
+    def call(self, path, iface, method, args=None, timeout=30):
+        return self.bus.call_sync(BUS, path, iface, method, args, None, Gio.DBusCallFlags.NONE,
+                                  timeout * 1000, None).unpack()
+
+    def objects(self):
+        return self.call("/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")[0]
+
+    def set(self, path, iface, prop, variant):
+        self.call(path, "org.freedesktop.DBus.Properties", "Set",
+                  GLib.Variant("(ssv)", (iface, prop, variant)))
+
+    def stations(self):
+        """[(path, name)] of the cards in station mode, powered on."""
+        objs = self.objects()
+        out = []
+        for path, ifaces in sorted(objs.items()):
+            dev = ifaces.get(f"{BUS}.Device")
+            if not dev:
+                continue
+            try:
+                if not dev.get("Powered", True):
+                    self.set(path, f"{BUS}.Device", "Powered", GLib.Variant("b", True))
+                if dev.get("Mode", "station") != "station":
+                    continue
+            except GLib.Error:
+                continue
+            out.append((path, dev.get("Name", path.rsplit("/", 1)[-1])))
+        if out and not all(f"{BUS}.Station" in objs[p] for p, _ in out):
+            time.sleep(2)  # a card just powered on gets its Station interface a moment later
+            objs = self.objects()
+        return [(p, n) for p, n in out if f"{BUS}.Station" in objs.get(p, {})]
+
+    def station(self, path):
+        return self.objects().get(path, {}).get(f"{BUS}.Station", {})
+
+    def scan(self, path, wait=15):
+        try:
+            self.call(path, f"{BUS}.Station", "Scan")
+        except GLib.Error:
+            pass  # already scanning, or busy connecting: the results below are still current
+        end = time.time() + wait
+        time.sleep(1)
+        while time.time() < end and self.station(path).get("Scanning"):
+            time.sleep(0.5)
+
+    def networks(self, path):
+        """Networks one card sees, strongest first: dicts with path, ssid, security, signal, connected, known."""
+        objs = self.objects()
+        out = []
+        try:
+            ordered = self.call(path, f"{BUS}.Station", "GetOrderedNetworks")[0]
+        except GLib.Error:
+            return out
+        for npath, signal in ordered:
+            net = objs.get(npath, {}).get(f"{BUS}.Network")
+            if not net or not net.get("Name"):
+                continue
+            out.append({"path": npath, "ssid": net["Name"], "security": net.get("Type", "?"),
+                        "signal": signal / 100.0, "connected": bool(net.get("Connected")),
+                        "known": bool(net.get("KnownNetwork"))})
+        return out
+
+    def connected(self, path):
+        """(state, ssid, security) of one card."""
+        objs = self.objects()
+        st = objs.get(path, {}).get(f"{BUS}.Station", {})
+        net = objs.get(st.get("ConnectedNetwork", ""), {}).get(f"{BUS}.Network", {})
+        return st.get("State", "unknown"), net.get("Name", ""), net.get("Type", "")
+
+    def forget(self, ssid, security):
+        for path, ifaces in self.objects().items():
+            k = ifaces.get(f"{BUS}.KnownNetwork")
+            if k and k.get("Name") == ssid and k.get("Type") == security:
+                try:
+                    self.call(path, f"{BUS}.KnownNetwork", "Forget")
+                except GLib.Error:
+                    pass
+
+
+def bars(dbm):
+    return 4 if dbm >= -55 else 3 if dbm >= -67 else 2 if dbm >= -78 else 1
+
+
+def profile_path(ssid, security):
+    """iwd's file for a known network: the name itself, or =<hex> when it has other characters."""
+    name = ssid if re.fullmatch(r"[A-Za-z0-9 _-]+", ssid) else "=" + ssid.encode().hex()
+    return os.path.join(STATE_DIR, f"{name}.{security}")
+
+
+def wait_state(iwd, path, want, timeout):
+    end = time.time() + timeout
+    while time.time() < end:
+        state = iwd.station(path).get("State")
+        if state == want:
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def error_text(e):
+    msg = getattr(e, "message", str(e))
+    m = re.search(r"net\.connman\.iwd\.(\w+)", msg)
+    known = {"Failed": "the network refused the connection (wrong password?)", "NoAgent": "this network needs a password",
+             "Timeout": "the network did not answer", "NotFound": "the network is out of range now",
+             "InvalidFormat": "the password does not fit this network (8 to 63 characters)",
+             "NotSupported": "this kind of network is not supported here", "Aborted": "the connection was interrupted"}
+    return known.get(m.group(1), m.group(1)) if m else msg
+
+
+def connect(iwd, ssid, passphrase=None, card=None):
+    """Join SSID on the first card that sees it. Returns (ok, message)."""
+    stations = iwd.stations()
+    if not stations:
+        return False, "no Wi-Fi card"
+    last = f'"{ssid}" is not in range'
+    for path, name in stations:
+        if card and name != card:
+            continue
+        nets = [n for n in iwd.networks(path) if n["ssid"] == ssid]
+        if not nets:
+            iwd.scan(path)
+            nets = [n for n in iwd.networks(path) if n["ssid"] == ssid]
+        if not nets:
+            continue
+        net = nets[0]
+        wrote = None
+        if net["security"] == "psk":
+            if passphrase:
+                if not 8 <= len(passphrase) <= 63:
+                    return False, "a Wi-Fi password is 8 to 63 characters"
+                os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+                wrote = profile_path(ssid, "psk")
+                with open(os.open(wrote, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                    f.write(f"[Security]\nPassphrase={passphrase}\n")
+                time.sleep(1.5)  # iwd picks the file up through inotify
+            elif not net["known"]:
+                return False, f'"{ssid}" needs a password'
+        elif net["security"] != "open":
+            return False, f'"{ssid}" is a {net["security"]} network: only open and password (WPA2/WPA3 personal) networks work here'
+        err = None
+        for attempt in range(3):
+            try:
+                iwd.call(net["path"], f"{BUS}.Network", "Connect", timeout=60)
+                err = None
+                break
+            except GLib.Error as e:
+                err = error_text(e)
+                if "needs a password" in err and wrote and attempt < 2:
+                    time.sleep(2)  # the profile was not read yet
+                    continue
+                if "InProgress" in err or "Busy" in err:
+                    time.sleep(3)
+                    continue
+                break
+        if err is None and wait_state(iwd, path, "connected", 30):
+            return True, f'{name}: connected to "{ssid}" ({net["security"]})'
+        last = f'cannot join "{ssid}": {err or "the connection did not complete"}'
+        if wrote:
+            iwd.forget(ssid, "psk")
+            try:
+                os.unlink(wrote)
+            except OSError:
+                pass
+    return False, last
+
+
+def default_route_other_than(wifi_names):
+    """True when a default route leaves through a card that is not Wi-Fi."""
+    for fam in ("-4", "-6"):
+        try:
+            routes = json.loads(subprocess.run(["ip", "-j", fam, "route", "show", "default"],
+                                               capture_output=True, text=True, timeout=5).stdout or "[]")
+        except Exception:
+            routes = []
+        if any(r.get("dev") and r["dev"] not in wifi_names for r in routes):
+            return True
+    return False
+
+
+def wired_carrier():
+    for name in os.listdir("/sys/class/net"):
+        base = f"/sys/class/net/{name}"
+        if name == "lo" or not os.path.exists(f"{base}/device") or os.path.isdir(f"{base}/wireless"):
+            continue
+        try:
+            if open(f"{base}/carrier").read().strip() == "1":
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def mirror_answers(timeout=8):
+    """The real Debian mirror, not a captive portal's page in its place."""
+    try:
+        req = urllib.request.Request(MIRROR_PROBE, headers={"Range": "bytes=0-255", "User-Agent": "w3bs-wifi"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return b"Debian" in r.read(512)
+    except Exception:
+        return False
+
+
+def cmdline_off():
+    try:
+        return "w3bs.wifi=off" in open("/proc/cmdline").read().split()
+    except OSError:
+        return False
+
+
+def auto(once=False, force=False, verify=True):
+    if cmdline_off() and not force:
+        log("w3bs.wifi=off: not joining open networks")
+        return 0
+    iwd = None
+    for _ in range(30):  # iwd and the card's firmware take a moment after boot
+        try:
+            iwd = iwd or Iwd()
+            if iwd.stations():
+                break
+        except GLib.Error:
+            iwd = None
+        if once:
+            break
+        time.sleep(2)
+    if not iwd or not iwd.stations():
+        log("no Wi-Fi card: nothing to do")
+        return 3 if once else 0
+    # A plugged-in cable wins: give DHCP on it a moment before looking at Wi-Fi at all.
+    if not force and wired_carrier():
+        for _ in range(10):
+            if default_route_other_than({n for _, n in iwd.stations()}):
+                break
+            time.sleep(2)
+    failed = {}  # ssid -> time it last failed (no internet behind it)
+    rounds = 0
+    while True:
+        rounds += 1
+        joined = False
+        try:
+            stations = iwd.stations()
+            names = {n for _, n in stations}
+            if os.path.exists(MANUAL) and not force:
+                pass  # the user picked a network, or said no
+            elif not force and default_route_other_than(names):
+                pass  # wired internet: stay off public Wi-Fi
+            else:
+                for path, name in stations:
+                    state, ssid, _sec = iwd.connected(path)
+                    if state in ("connected", "connecting", "roaming"):
+                        joined = state == "connected"
+                        continue
+                    iwd.scan(path)
+                    now = time.time()
+                    opens = [n for n in iwd.networks(path) if n["security"] == "open" and now - failed.get(n["ssid"], 0) > 300]
+                    if not opens:
+                        continue
+                    for net in opens[:4]:
+                        log(f'{name}: open network "{net["ssid"]}" ({net["signal"]:.0f} dBm): joining')
+                        ok, msg = connect(iwd, net["ssid"], card=name)
+                        if not ok:
+                            log(msg)
+                            failed[net["ssid"]] = time.time()
+                            continue
+                        if verify:
+                            good = False
+                            for _ in range(15):  # DHCP, then the mirror
+                                if mirror_answers(6):
+                                    good = True
+                                    break
+                                time.sleep(2)
+                            if not good:
+                                log(f'"{net["ssid"]}" gives no internet (a sign-in page?): leaving it')
+                                failed[net["ssid"]] = time.time()
+                                try:
+                                    iwd.call(path, f"{BUS}.Station", "Disconnect")
+                                except GLib.Error:
+                                    pass
+                                iwd.forget(net["ssid"], "open")
+                                continue
+                        with open(JOINED, "w") as f:
+                            f.write(net["ssid"] + "\n")
+                        log(f'{name}: online through the open network "{net["ssid"]}"')
+                        joined = True
+                        break
+        except GLib.Error as e:
+            log(f"iwd: {error_text(e)}")
+            iwd = None
+            if not once:
+                time.sleep(5)
+                try:
+                    iwd = Iwd()
+                except GLib.Error:
+                    pass
+        if once:
+            return 0 if joined else 1
+        if iwd is None:
+            try:
+                iwd = Iwd()
+            except GLib.Error:
+                time.sleep(10)
+                continue
+        time.sleep(10 if rounds < 18 else 30)
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    cmd, rest = argv[0], argv[1:]
+    if cmd == "auto":
+        return auto(once="--once" in rest, force="--force" in rest, verify="--no-verify" not in rest)
+    try:
+        iwd = Iwd()
+        stations = iwd.stations()
+    except GLib.Error as e:
+        log(f"iwd is not running ({error_text(e)})")
+        return 3
+    if not stations:
+        log("no Wi-Fi card")
+        return 3
+    if cmd == "devices":
+        for _, name in stations:
+            print(name)
+        return 0
+    if cmd == "status":
+        for path, name in stations:
+            state, ssid, sec = iwd.connected(path)
+            print(f"{name}\t{state}\t{sec}\t{ssid}")
+        return 0
+    if cmd == "list":
+        seen = {}
+        for path, _ in stations:
+            if "--no-scan" not in rest:
+                iwd.scan(path)
+            for n in iwd.networks(path):
+                if n["ssid"] not in seen or n["signal"] > seen[n["ssid"]]["signal"]:
+                    seen[n["ssid"]] = n
+        for n in sorted(seen.values(), key=lambda n: -n["signal"]):
+            state = "connected" if n["connected"] else "known" if n["known"] else "-"
+            print(f'{bars(n["signal"])}\t{n["security"]}\t{state}\t{n["ssid"]}')
+        return 0
+    if cmd == "connect":
+        if not rest or rest[0].startswith("--"):
+            log("usage: w3bs-wifi connect SSID [--passphrase-file FILE]")
+            return 1
+        passphrase = None
+        if "--passphrase-file" in rest:
+            try:
+                passphrase = open(rest[rest.index("--passphrase-file") + 1], encoding="utf-8").readline().rstrip("\r\n")
+            except (OSError, IndexError) as e:
+                log(f"cannot read the passphrase file: {e}")
+                return 1
+        ok, msg = connect(iwd, rest[0], passphrase)
+        log(msg)
+        if ok:
+            open(MANUAL, "w").close()
+        return 0 if ok else 1
+    if cmd == "disconnect":
+        open(MANUAL, "w").close()
+        for path, _ in stations:
+            try:
+                iwd.call(path, f"{BUS}.Station", "Disconnect")
+            except GLib.Error:
+                pass
+        try:
+            os.unlink(JOINED)
+        except OSError:
+            pass
+        return 0
+    log(f"unknown command {cmd}")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

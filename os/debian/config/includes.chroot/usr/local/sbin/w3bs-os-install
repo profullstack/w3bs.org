@@ -28,7 +28,8 @@ usage() {
 usage: $PROG [options]
 
 W3BS OS $OS_VERSION installer (Debian 13). Packages download during the install, so the
-machine needs the internet (DHCP and IPv6 are automatic; --ip for a static address).
+machine needs the internet (DHCP and IPv6 are automatic; --ip for a static address). Without
+wired internet an open (public) Wi-Fi network in range is joined by itself; --wifi picks one.
 
   --defaults              accept the default for every question that has one
   --disk DEV              install to DEV (default: the largest internal disk)
@@ -49,6 +50,10 @@ machine needs the internet (DHCP and IPv6 are automatic; --ip for a static addre
   --ip ADDR/PREFIX --gateway GW [--dns "A B"]     static IPv4 instead of DHCP
   --ip6 ADDR/PREFIX --gateway6 GW6                static IPv6 as well (often fe80::1)
   --iface NAME            the interface for --ip/--ip6 (default: the first wired one)
+  --wifi SSID             join this Wi-Fi network (default: the strongest open one, by itself,
+                          when no wired card is online); the installed system keeps it
+  --wifi-passphrase-file FILE   its password, first line of FILE (not needed for an open one)
+  --no-wifi               do not join open Wi-Fi networks, and leave the one joined
   --no-autologin          a desktop shows the greeter at boot (default: the first user is logged
                           in on its own, straight to the lock screen, so the screen can be
                           watched and unlocked from w3bs.org/fleet)
@@ -144,12 +149,68 @@ wired_interfaces() {
 		echo "$i"
 	done
 }
+wifi_interfaces() {
+	local p
+	for p in /sys/class/net/*/wireless; do [ -d "$p" ] && { p=${p%/wireless}; echo "${p##*/}"; }; done
+}
+# The Wi-Fi network this machine is on now: "SSID<TAB>security", or nothing.
+wifi_current() { w3bs-wifi status 2>/dev/null | awk -F '\t' '$2 == "connected" { print $4 "\t" $3; exit }'; }
+# The firmware packages the Wi-Fi cards' drivers load from (as installed on this live system).
+wifi_firmware_packages() {
+	local i drv pats=""
+	for i in $(wifi_interfaces); do
+		drv=$(basename "$(readlink -f "/sys/class/net/$i/device/driver" 2>/dev/null)" 2>/dev/null)
+		[ -n "$drv" ] || continue
+		for f in $(modinfo -F firmware "$drv" 2>/dev/null); do pats="$pats */firmware/$f"; done
+	done
+	[ -n "$pats" ] || return 0
+	# shellcheck disable=SC2086
+	dpkg-query -S $pats 2>/dev/null | cut -d: -f1 | tr ',' '\n' | tr -d ' ' | grep '^firmware-' | sort -u
+}
+# Pick a Wi-Fi network from the ones in range (interactive). Returns 0 once one is joined.
+wifi_menu() {
+	local list n pick ssid sec pf
+	while :; do
+		say "Looking for Wi-Fi networks ..."
+		list=$(w3bs-wifi list 2>/dev/null | head -n 15)
+		[ -n "$list" ] || { say "No Wi-Fi network in range."; return 1; }
+		say ""
+		n=0
+		while IFS="$(printf '\t')" read -r _bars sec _state ssid; do
+			n=$((n + 1))
+			printf '    %2d  %-32s %s  signal %s/4\n' "$n" "$ssid" "$( [ "$sec" = open ] && echo 'open    ' || echo "password")" "$_bars"
+		done <<EOF
+$list
+EOF
+		say ""
+		ask pick "Wi-Fi network number (r: look again, Enter: none)" ""
+		case "$pick" in
+			"") return 1 ;;
+			r|R) continue ;;
+			*[!0-9]*) say "Type a number from the list."; continue ;;
+		esac
+		ssid=$(printf '%s\n' "$list" | sed -n "${pick}p" | cut -f4-)
+		sec=$(printf '%s\n' "$list" | sed -n "${pick}p" | cut -f2)
+		[ -n "$ssid" ] || { say "Type a number from the list."; continue; }
+		pf=""
+		if [ "$sec" != open ]; then
+			read -r -s -p "Password for \"$ssid\": " _wpass || fail "no input"; echo
+			[ ${#_wpass} -ge 8 ] || { say "A Wi-Fi password has at least 8 characters."; continue; }
+			pf="$WORK/wifi-pass"; ( umask 077; printf '%s\n' "$_wpass" >"$pf" ); unset _wpass
+		fi
+		if w3bs-wifi connect "$ssid" ${pf:+--passphrase-file "$pf"}; then
+			rm -f "$pf"; log "wifi: joined $ssid ($sec)"; return 0
+		fi
+		rm -f "$pf"
+		say "That did not work. Try again, or pick another network."
+	done
+}
 
 # --- arguments --------------------------------------------------------------------------
 DEFAULTS="" DISK="" YES="" ENCRYPT=1 HOSTNAME_="" DOMAIN="" TIMEZONE="" KEYMAP="" USERS="" FULLNAME=""
 PASSWORD_FILE="" ROOT_PASSWORD_FILE="" PASSPHRASE_FILE="" NO_REBOOT="" SERIAL=""
 STATIC_IP="" STATIC_GW="" STATIC_DNS="" STATIC_IP6="" STATIC_GW6="" NET_IFACE="" DESKTOP=""
-AUTOLOGIN=1 FLEET_TOKEN=""
+AUTOLOGIN=1 FLEET_TOKEN="" WIFI_SSID="" WIFI_PASS_FILE="" NO_WIFI=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--defaults) DEFAULTS=1 ;;
@@ -172,6 +233,9 @@ while [ $# -gt 0 ]; do
 		--ip6) STATIC_IP6=${2:-}; shift ;;
 		--gateway6) STATIC_GW6=${2:-}; shift ;;
 		--iface) NET_IFACE=${2:-}; shift ;;
+		--wifi) WIFI_SSID=${2:-}; shift ;;
+		--wifi-passphrase-file) WIFI_PASS_FILE=${2:-}; shift ;;
+		--no-wifi) NO_WIFI=1 ;;
 		--serial-console) SERIAL=1 ;;
 		--no-autologin) AUTOLOGIN="" ;;
 		--fleet-token) FLEET_TOKEN=${2:-}; shift ;;
@@ -212,8 +276,23 @@ if [ -z "$STATIC_IP$STATIC_IP6" ] && [ -r /run/w3bs-net.env ]; then
 	log "network from the live system ($NET_SOURCE): ${STATIC_IP:-} ${STATIC_IP6:-} on $NET_IFACE"
 fi
 IFACES=$(wired_interfaces | tr '\n' ' ')
-[ -n "$IFACES" ] || fail "no wired network interface found"
-[ -n "$NET_IFACE" ] || NET_IFACE=$(echo $IFACES | cut -d' ' -f1)
+WIFI_IFACES=$(wifi_interfaces | tr '\n' ' ')
+[ -n "$IFACES$WIFI_IFACES" ] || fail "no network interface found (wired or Wi-Fi)"
+[ -n "$NET_IFACE" ] || NET_IFACE=$(echo $IFACES $WIFI_IFACES | cut -d' ' -f1)
+# Wi-Fi. The live system (w3bs-live-wifi) has already joined an open network if nothing wired was
+# online; --wifi names one instead, --no-wifi leaves it and stays off Wi-Fi.
+if [ -n "$WIFI_IFACES" ]; then
+	if [ -n "$NO_WIFI" ]; then
+		w3bs-wifi disconnect >/dev/null 2>&1; log "wifi: off (--no-wifi)"
+	elif [ -n "$WIFI_SSID" ]; then
+		[ -z "$WIFI_PASS_FILE" ] || [ -r "$WIFI_PASS_FILE" ] || fail "cannot read $WIFI_PASS_FILE"
+		say "Joining the Wi-Fi network \"$WIFI_SSID\" ..."
+		w3bs-wifi connect "$WIFI_SSID" ${WIFI_PASS_FILE:+--passphrase-file "$WIFI_PASS_FILE"} 2>>"$LOG" \
+			|| fail "cannot join the Wi-Fi network \"$WIFI_SSID\": $(tail -n 1 "$LOG" | sed 's/^w3bs-wifi: //')"
+	fi
+elif [ -n "$WIFI_SSID" ]; then
+	fail "--wifi: this machine has no Wi-Fi card the live system can drive"
+fi
 net_ok() { curl -fsS -m 15 -o /dev/null "$MIRROR/dists/$SUITE/Release"; }
 apply_static() {
 	networkctl down "$NET_IFACE" >/dev/null 2>&1; ip link set "$NET_IFACE" up
@@ -236,8 +315,16 @@ if [ -n "$NET_SOURCE" ] && net_ok; then
 elif [ -n "$STATIC_IP$STATIC_IP6" ]; then
 	apply_static
 elif ! net_ok; then
-	say "Waiting for the network (DHCP and IPv6 on $IFACES) ..."
-	for _i in $(seq 1 15); do net_ok && break; sleep 2; done
+	say "Waiting for the network (DHCP and IPv6 on $IFACES$WIFI_IFACES${WIFI_IFACES:+; an open Wi-Fi network is joined by itself}) ..."
+	# Wi-Fi takes longer than a cable: a scan, the join, then DHCP.
+	for _i in $(seq 1 $( [ -n "$WIFI_IFACES" ] && [ -z "$NO_WIFI" ] && echo 30 || echo 15 )); do net_ok && break; sleep 2; done
+	if ! net_ok && [ -n "$WIFI_IFACES" ] && [ -z "$NO_WIFI" ] && [ -z "$DEFAULTS" ] && [ -t 0 ]; then
+		say "No internet yet, and no open Wi-Fi network that works."
+		if wifi_menu; then
+			say "Waiting for an address on the Wi-Fi network ..."
+			for _i in $(seq 1 20); do net_ok && break; sleep 2; done
+		fi
+	fi
 	if ! net_ok && [ -z "$DEFAULTS" ] && [ -t 0 ]; then
 		say "No internet over DHCP/IPv6. Servers often get a static address from their provider."
 		ask STATIC_IP "Static IPv4 for $NET_IFACE with prefix, e.g. 203.0.113.5/24 (Enter: stop)" ""
@@ -247,8 +334,22 @@ elif ! net_ok; then
 		apply_static
 	fi
 fi
-net_ok || fail "no internet connection: $MIRROR does not answer ($(ip -br addr show | grep -v '^lo' | tr -s ' ' | tr '\n' ';')). On a server, give the provider's static address: --ip ADDR/PREFIX --gateway GW"
+net_ok || fail "no internet connection: $MIRROR does not answer ($(ip -br addr show | grep -v '^lo' | tr -s ' ' | tr '\n' ';')). On a server, give the provider's static address: --ip ADDR/PREFIX --gateway GW${WIFI_IFACES:+. On Wi-Fi: --wifi SSID [--wifi-passphrase-file FILE]}"
 log "internet reachable"
+# The Wi-Fi network in use, for the review and the installed system (which keeps it).
+WIFI_NOW="" WIFI_SEC=""
+if [ -n "$WIFI_IFACES" ] && [ -z "$NO_WIFI" ]; then
+	_w=$(wifi_current)
+	WIFI_NOW=$(printf '%s' "$_w" | cut -f1); WIFI_SEC=$(printf '%s' "$_w" | cut -f2)
+	if [ -n "$WIFI_NOW" ]; then
+		if [ "$(cat /run/w3bs-wifi.auto 2>/dev/null)" = "$WIFI_NOW" ]; then
+			say "Wi-Fi: on the open network \"$WIFI_NOW\" (joined by itself; --no-wifi turns that off)."
+		else
+			say "Wi-Fi: connected to \"$WIFI_NOW\"."
+		fi
+		log "wifi: $WIFI_NOW ($WIFI_SEC)"
+	fi
+fi
 
 # --- questions --------------------------------------------------------------------------
 # Install type first: a desktop when the machine has a display adapter, else a server.
@@ -329,6 +430,7 @@ $(lsblk -no NAME,SIZE,FSTYPE "$DISK" 2>/dev/null | sed 's/^/                    
   Hostname        $HOSTNAME_$( [ -n "$DOMAIN" ] && echo "  (web: https://$DOMAIN)" )
   Keyboard        $KEYMAP      Timezone  $TIMEZONE
   Network         $( [ -n "$STATIC_IP$STATIC_IP6" ] && echo "static ${STATIC_IP:-} ${STATIC_IP6:-} on $NET_IFACE${NET_SOURCE:+ (from the $NET_SOURCE)}" || echo "automatic: systemd-networkd on every card (DHCPv4, IPv6)" )
+  Wi-Fi           $( if [ -z "$WIFI_IFACES" ]; then echo "no Wi-Fi card"; elif [ -n "$WIFI_NOW" ]; then echo "\"$WIFI_NOW\" ($( [ "$WIFI_SEC" = open ] && echo "open network" || echo "password saved")), kept on the installed system"; else echo "not connected (iwd installed: iwctl)"; fi )
   Root            $( [ -n "$ROOT_PASS" ] && echo "password set (su, console login)" || echo "locked: no password (users use sudo)" )
   Users           $USERS (zsh, sudo)
   Desktop         $( [ "$DESKTOP" = hyprland ] && echo "W3BS DE $(cat /usr/share/w3bs-os/de/share/VERSION 2>/dev/null) on Hyprland 0.55 (Debian backports): greetd login, Firefox, TronBrowser" || echo "none (server)" )
@@ -396,6 +498,12 @@ step "Installing Debian 13 (debootstrap; this downloads a few hundred MB)"
 # machine offers the agent channel, so it stays off on real hardware.
 PKGS="qemu-guest-agent,libatomic1,linux-image-amd64,initramfs-tools,systemd-sysv,systemd-resolved,libnss-resolve,libpam-systemd,dbus,dbus-user-session,openssh-server,sudo,locales,console-setup,keyboard-configuration,tzdata,zsh,curl,wget,ca-certificates,git,less,vim-tiny,iproute2,iputils-ping,efibootmgr"
 [ -n "$ENCRYPT" ] && PKGS="$PKGS,cryptsetup,cryptsetup-initramfs"
+# A machine with a Wi-Fi card: iwd, and the firmware its card loads (the same package as here).
+if [ -n "$WIFI_IFACES" ]; then
+	PKGS="$PKGS,iwd,wireless-regdb,rfkill"
+	for _p in $(wifi_firmware_packages); do PKGS="$PKGS,$_p"; done
+	log "wifi packages: $PKGS"
+fi
 if [ "$BOOTMODE" = UEFI ]; then PKGS="$PKGS,grub-efi-amd64"; else PKGS="$PKGS,grub-pc"; fi
 debootstrap --arch=amd64 --components=main,contrib,non-free-firmware --include="$PKGS" "$SUITE" "$TARGET" "$MIRROR" >>"$LOG" 2>&1 \
 	|| fail "debootstrap failed (see $LOG)"
@@ -481,6 +589,40 @@ DHCP=yes
 IPv6AcceptRA=yes
 EOF
 in_target systemctl enable systemd-networkd systemd-resolved ssh >>"$LOG" 2>&1 || fail "cannot enable networkd/resolved/ssh"
+# Wi-Fi: iwd joins the networks it knows, networkd does DHCP on the card (a wired card stays first).
+# The network this install ran over is carried along, so the machine is online at first boot.
+if [ -n "$WIFI_IFACES" ]; then
+	cat >"$TARGET/etc/systemd/network/25-wireless.network" <<'EOF'
+# W3BS OS: Wi-Fi cards. iwd joins the network (iwctl station wlan0 connect NAME), systemd-networkd
+# does DHCPv4 and IPv6 on it; the higher route metric keeps a wired card first.
+[Match]
+Type=wlan
+
+[Network]
+DHCP=yes
+IPv6AcceptRA=yes
+IgnoreCarrierLoss=3s
+
+[DHCPv4]
+RouteMetric=2048
+
+[IPv6AcceptRA]
+RouteMetric=2048
+EOF
+	mkdir -p "$TARGET/etc/iwd" && cp /etc/iwd/main.conf "$TARGET/etc/iwd/main.conf"
+	in_target systemctl enable iwd >>"$LOG" 2>&1 || say "warning: cannot enable iwd (Wi-Fi)"
+	# One connected card is enough for network-online.target: a laptop on Wi-Fi has no cable in.
+	mkdir -p "$TARGET/etc/systemd/system/systemd-networkd-wait-online.service.d"
+	printf '[Service]\nExecStart=\nExecStart=/usr/lib/systemd/systemd-networkd-wait-online --any --timeout=60\n' \
+		>"$TARGET/etc/systemd/system/systemd-networkd-wait-online.service.d/w3bs-any.conf"
+	if [ -n "$WIFI_NOW" ]; then
+		install -d -m 700 "$TARGET/var/lib/iwd"
+		for _f in /var/lib/iwd/*.open /var/lib/iwd/*.psk; do
+			[ -f "$_f" ] && install -m 600 "$_f" "$TARGET/var/lib/iwd/"
+		done
+		log "wifi: known networks carried to the installed system: $(ls "$TARGET/var/lib/iwd" 2>/dev/null | tr '\n' ' ')"
+	fi
+fi
 ln -sf /run/systemd/resolve/stub-resolv.conf "$TARGET/etc/resolv.conf"
 grep -q 'resolve' "$TARGET/etc/nsswitch.conf" || sed -i 's/^hosts:.*/hosts:          files resolve [!UNAVAIL=return] dns/' "$TARGET/etc/nsswitch.conf"
 # Name resolution inside the chroot for the rest of the install.

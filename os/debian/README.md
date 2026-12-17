@@ -11,6 +11,12 @@ CI (`.github/workflows/os-debian.yml`) builds, tests and publishes `os-v1.2.<n>`
 - amd64 hybrid ISO, BIOS (isolinux) + UEFI (grub), boot menu auto-boots after 5 s
 - systemd-networkd on every wired card: DHCPv4 + IPv6 RA/DHCPv6, DNS through systemd-resolved
   (libnss-resolve: names resolve even though live-boot rewrites /etc/resolv.conf)
+- Wi-Fi (1.2.11): iwd plus firmware for the common cards (Intel, Realtek, Atheros/Qualcomm,
+  Broadcom, MediaTek). `w3bs-live-wifi.service` (`w3bs-wifi auto`) joins the strongest **open
+  (public) network** in range by itself when no wired card is online, checks that the Debian
+  mirror really answers through it (a sign-in page does not count: that network is left and the
+  next one tried), and stays off Wi-Fi while a cable is online. Networks with a password are
+  picked in the installers. Off: the boot option `w3bs.wifi=off`, or `--no-wifi`
 - SSH on by default: random one-time root password (w3bs-live-ssh.service), shown on tty1 with
   `ssh root@<address>`; tty1 and ttyS0 log root in on the machine's own consoles
 - tty1 asks how to install: **1 graphical** (default when there is a display adapter), 2 text,
@@ -24,7 +30,8 @@ screen under cage with software rendering (wlroots pixman, GSK cairo), so it wor
 display a kernel driver drives, VMs included. Every GUI choice becomes an installer flag, so the
 two installs are the same install. GUI pages: install type (desktop or server), region (XKB
 layout + variant, time zone, computer name, web domain), network (automatic, or static IPv4 /
-IPv6 / DNS on a chosen card), accounts (root password first, then the user), disk + encryption,
+IPv6 / DNS on a chosen card; with a Wi-Fi card, the network in use and a list to join another,
+password asked for the secured ones), accounts (root password first, then the user), disk + encryption,
 review with an "I understand" check, progress with the live log, done (ejects the DVD, reboots).
 
 What an install gets: GPT (bios_grub + EFI + /boot + root), LUKS2 by default, debootstrap
@@ -32,6 +39,15 @@ trixie, GRUB BIOS + UEFI (first in BootOrder, plus the removable path), locale, 
 timezone, hostname/domain, root then users (sudo, zsh), systemd-networkd or the static address,
 the W3BS landing page, curl wget git, w3bs CLI, mise (node, bun, pnpm), readm3, and cli-tools
 root-ubuntu.sh at first boot (nginx pages, firewall, oh-my-zsh, tmux).
+
+**Wi-Fi in the installers.** Both use `w3bs-wifi` (iwd over D-Bus: `list`, `connect SSID
+[--passphrase-file F]`, `status`, `disconnect`, `auto`). The text installer waits for the open
+network the live system joins, then offers a numbered list (password asked for secured ones)
+before it falls back to the static-address question; unattended: `--wifi SSID
+[--wifi-passphrase-file FILE]`, `--no-wifi`. A machine with a Wi-Fi card gets iwd, its card's
+firmware package, a Wi-Fi DHCP profile (wired stays first) and the networks the install used
+(`/var/lib/iwd`), so it is online at first boot; `iwctl` joins others later. The installed
+system does not join open networks it was never on.
 
 ## Desktop
 
@@ -65,6 +81,8 @@ sees the lock screen and can type the password. `--fleet-token fj_...` does that
 
 `test/dtest.py` boots the ISO in QEMU (KVM when available) and checks the live system, an
 install, and the installed system (login, sudo, tools, user units; for a desktop: Hyprland,
-Waybar, config errors, the Agentic Desktop Layer broker + tray, agent access off). CI runs four:
-UEFI server, BIOS `--encrypt`, UEFI `--desktop`, and UEFI `--gui` (the graphical installer clicks
+Waybar, config errors, the Agentic Desktop Layer broker + tray, agent access off). CI runs five:
+UEFI server, BIOS `--encrypt`, UEFI `--wifi` (simulated radios, mac80211_hwsim + hostapd: the open
+network is joined by itself, a wrong password is refused, `--wifi` joins the secured one, the
+installed system keeps both), UEFI `--desktop`, and UEFI `--gui` (the graphical installer clicks
 through by itself via its test hooks, then the desktop checks run on the result).

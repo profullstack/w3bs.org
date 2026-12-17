@@ -11,6 +11,21 @@ wget
 ca-certificates
 iproute2
 iputils-ping
+# Wi-Fi: iwd joins the network (w3bs-wifi drives it over D-Bus, open networks by itself),
+# systemd-networkd does DHCP on it. Firmware for the common cards (non-free-firmware).
+iwd
+dbus
+wireless-regdb
+rfkill
+firmware-iwlwifi
+firmware-realtek
+firmware-atheros
+firmware-brcm80211
+firmware-mediatek
+firmware-misc-nonfree
+firmware-libertas
+firmware-ath9k-htc
+firmware-zd1211
 cryptsetup
 lvm2
 parted

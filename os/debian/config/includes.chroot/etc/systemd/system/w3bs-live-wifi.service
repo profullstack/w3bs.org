@@ -1,0 +1,14 @@
+[Unit]
+Description=W3BS OS live: join an open (public) Wi-Fi network when there is no wired internet
+After=iwd.service systemd-networkd.service
+Wants=iwd.service
+ConditionPathExists=/run/live/medium
+ConditionKernelCommandLine=!w3bs.wifi=off
+
+[Service]
+ExecStart=/usr/local/sbin/w3bs-wifi auto
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
