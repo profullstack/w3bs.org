@@ -26,7 +26,6 @@ BUS = "net.connman.iwd"
 STATE_DIR = "/var/lib/iwd"
 MANUAL = "/run/w3bs-wifi.manual"   # the user chose (or left) a network: auto stays out of it
 JOINED = "/run/w3bs-wifi.auto"     # the open network auto joined, for the installers to show
-MIRROR_PROBE = os.environ.get("W3BS_WIFI_PROBE", "http://deb.debian.org/debian/dists/trixie/Release")
 
 
 def log(msg):
@@ -232,7 +231,7 @@ def wired_carrier():
 def mirror_answers(timeout=8):
     """The real Debian mirror, not a captive portal's page in its place."""
     try:
-        req = urllib.request.Request(MIRROR_PROBE, headers={"Range": "bytes=0-255", "User-Agent": "w3bs-wifi"})
+        req = urllib.request.Request("http://deb.debian.org/debian/dists/trixie/Release", headers={"Range": "bytes=0-255", "User-Agent": "w3bs-wifi"})
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return b"Debian" in r.read(512)
     except Exception:

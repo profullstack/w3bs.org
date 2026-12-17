@@ -121,8 +121,10 @@ def wifi_run(*args, timeout=120):
         r = subprocess.run([WIFI, *args], capture_output=True, text=True, timeout=timeout)
         said = (r.stderr.strip().splitlines() or [""])[-1].removeprefix("w3bs-wifi: ")
         return r.returncode == 0, r.stdout, said
-    except Exception as e:
-        return False, "", str(e)
+    except subprocess.TimeoutExpired:
+        return False, "", "the Wi-Fi service did not answer in time"
+    except OSError:
+        return False, "", "the Wi-Fi tool could not be started"
 
 
 def wifi_networks(scan=True):
