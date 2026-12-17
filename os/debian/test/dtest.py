@@ -80,7 +80,7 @@ try:
         check("wifi rig: hostapd runs an open and a password network", "HOSTAPD=0" in o, o)
         # Wi-Fi is on from the start: the service itself (nobody runs a command) joins the open
         # network, with the cable in.
-        _, o = vm.sh("for i in $(seq 1 60); do w3bs-wifi status | grep -q connected && break; sleep 2; done; "
+        _, o = vm.sh("for i in $(seq 1 60); do w3bs-wifi status | cut -f2 | grep -qx connected && break; sleep 2; done; "
                      "w3bs-wifi list | tr '\\t' '|' | sed 's/^/NET=/'; w3bs-wifi status | tr '\\t' '|' | sed 's/^/ST=/'; systemctl is-active w3bs-live-wifi | sed 's/^/SVC=/'; "
                      "sed 's/^/JOINED=/' /run/w3bs-wifi.auto; w3bs-wifi summary | sed 's/^/SUM=/'; w3bs-wifi doctor > /tmp/doc 2>&1; echo DOCTOR=$?; grep -c 'W3BS Open Test' /tmp/doc | sed 's/^/DOCNETS=/'", 300)
         check("wifi list: both networks, open and password told apart",
