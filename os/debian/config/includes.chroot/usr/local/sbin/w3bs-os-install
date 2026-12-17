@@ -391,7 +391,10 @@ mkdir -p "$TARGET/boot/efi" && mount "$P_EFI" "$TARGET/boot/efi" || fail "cannot
 step "Installing Debian 13 (debootstrap; this downloads a few hundred MB)"
 # libatomic1: the Node binary mise installs (26 and later) links libatomic.so.1; a server
 # install has nothing else that pulls it in, and without it the dev tools step fails.
-PKGS="libatomic1,linux-image-amd64,initramfs-tools,systemd-sysv,systemd-resolved,libnss-resolve,libpam-systemd,dbus,dbus-user-session,openssh-server,sudo,locales,console-setup,keyboard-configuration,tzdata,zsh,curl,wget,ca-certificates,git,less,vim-tiny,iproute2,iputils-ping,efibootmgr"
+# qemu-guest-agent: in a QEMU/KVM virtual machine the host can reach the guest through it (hqvm
+# shares the clipboard with the desktop that way); its service only starts where the virtual
+# machine offers the agent channel, so it stays off on real hardware.
+PKGS="qemu-guest-agent,libatomic1,linux-image-amd64,initramfs-tools,systemd-sysv,systemd-resolved,libnss-resolve,libpam-systemd,dbus,dbus-user-session,openssh-server,sudo,locales,console-setup,keyboard-configuration,tzdata,zsh,curl,wget,ca-certificates,git,less,vim-tiny,iproute2,iputils-ping,efibootmgr"
 [ -n "$ENCRYPT" ] && PKGS="$PKGS,cryptsetup,cryptsetup-initramfs"
 if [ "$BOOTMODE" = UEFI ]; then PKGS="$PKGS,grub-efi-amd64"; else PKGS="$PKGS,grub-pc"; fi
 debootstrap --arch=amd64 --components=main,contrib,non-free-firmware --include="$PKGS" "$SUITE" "$TARGET" "$MIRROR" >>"$LOG" 2>&1 \
