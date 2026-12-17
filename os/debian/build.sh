@@ -10,6 +10,9 @@ docker run --rm --privileged -v "$here:/src:ro" -v "$here/../../de:/de:ro" -v "$
 	apt-get update -qq >/dev/null
 	apt-get install -y -qq live-build debootstrap >/dev/null
 	mkdir /build && cd /build && cp -a /src/config .
+	# A checkout made under a strict umask (files 660) must not reach the image: systemd-networkd
+	# runs as its own user and cannot read a 660 .network file, so the live system has no network.
+	chmod -R go+rX config/includes.chroot
 	mkdir -p config/includes.chroot/usr/share/w3bs-os/de && cp -a /de/install.sh /de/share config/includes.chroot/usr/share/w3bs-os/de/
 	echo "'"$VERSION"'" > config/includes.chroot/etc/w3bs-os-version
 	lb config --distribution trixie --architectures amd64 --binary-images iso-hybrid \

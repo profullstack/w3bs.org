@@ -18,6 +18,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib, Gdk, Gio  # noqa: E402
 
 INSTALLER = os.environ.get("W3BS_INSTALLER", "/usr/local/sbin/w3bs-os-install")
+WIFI = os.environ.get("W3BS_WIFI", "/usr/local/sbin/w3bs-wifi")
 RESULT = os.environ.get("W3BS_GUI_RESULT", "/run/w3bs-gui/result")
 VERSION = open("/usr/share/w3bs-os/VERSION").read().strip() if os.path.exists("/usr/share/w3bs-os/VERSION") else ""
 AUTOWALK = float(os.environ.get("W3BS_GUI_AUTOWALK", "0") or 0)
@@ -103,6 +104,48 @@ def online():
                               capture_output=True, text=True, timeout=10).stdout.strip() == "200"
     except Exception:
         return False
+
+
+def wifi_cards():
+    if os.environ.get("W3BS_GUI_TEST_WIFI_CARDS"):  # test hook: a machine without a real card
+        return os.environ["W3BS_GUI_TEST_WIFI_CARDS"].split()
+    try:
+        return sorted(n for n in os.listdir("/sys/class/net") if os.path.isdir(f"/sys/class/net/{n}/wireless"))
+    except OSError:
+        return []
+
+
+def wifi_run(*args, timeout=120):
+    """w3bs-wifi (iwd): (ok, stdout, the last line it said on stderr)."""
+    try:
+        r = subprocess.run([WIFI, *args], capture_output=True, text=True, timeout=timeout)
+        said = (r.stderr.strip().splitlines() or [""])[-1].removeprefix("w3bs-wifi: ")
+        return r.returncode == 0, r.stdout, said
+    except subprocess.TimeoutExpired:
+        return False, "", "the Wi-Fi service did not answer in time"
+    except OSError:
+        return False, "", "the Wi-Fi tool could not be started"
+
+
+def wifi_networks(scan=True):
+    """Networks in range, strongest first: [(bars, security, state, ssid)]."""
+    _, out, _ = wifi_run("list", *([] if scan else ["--no-scan"]))
+    rows = []
+    for line in out.splitlines():
+        f = line.split("\t", 3)
+        if len(f) == 4 and f[3]:
+            rows.append((f[0], f[1], f[2], f[3]))
+    return rows
+
+
+def wifi_now():
+    """(ssid, security) of the Wi-Fi network this machine is on, or None."""
+    _, out, _ = wifi_run("status", timeout=20)
+    for line in out.splitlines():
+        f = line.split("\t", 3)
+        if len(f) == 4 and f[1] == "connected" and f[3]:
+            return f[3], f[2]
+    return None
 
 
 def live_net():
@@ -250,7 +293,8 @@ class Installer(Gtk.ApplicationWindow):
         row.append(self.t_desktop)
         row.append(self.t_server)
         box.append(row)
-        box.append(label("Packages download during the install, so a wired network connection is needed.", "muted"))
+        box.append(label("Packages download during the install, so a network connection is needed: a cable, or Wi-Fi "
+                         "(an open network in range is joined by itself; one with a password is picked on the Network step).", "muted"))
         return "type", sc
 
     def page_desktop(self):
@@ -294,6 +338,28 @@ class Installer(Gtk.ApplicationWindow):
                             "live system. Choose static when your provider gave you a fixed address.")
         self.net_status = label("", "muted")
         box.append(self.net_status)
+        # Wi-Fi (only with a Wi-Fi card): the live system joins an open network by itself; this
+        # block shows it and joins another one, with its password, when asked.
+        self.wifi_rows, self.wifi_cur, self.wifi_busy = [], None, False
+        self.wifi_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=6, margin_bottom=6)
+        self.wifi_box.append(label("WI-FI", "eyebrow"))
+        self.wifi_state = label("Looking for Wi-Fi networks…", "muted")
+        self.wifi_box.append(self.wifi_state)
+        self.wifi_dd = Gtk.DropDown(model=Gtk.StringList.new(["Looking for networks…"]), hexpand=True)
+        self.wifi_dd.connect("notify::selected", lambda *_: self.wifi_selected())
+        self.wifi_pass = Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="Wi-Fi password", hexpand=True)
+        self.wifi_pass.set_visible(False)
+        self.wifi_pass.connect("activate", lambda *_: self.wifi_connect())
+        self.wifi_btn = Gtk.Button(label="Connect")
+        self.wifi_btn.connect("clicked", lambda *_: self.wifi_connect())
+        self.wifi_again = Gtk.Button(label="Look again")
+        self.wifi_again.connect("clicked", lambda *_: self.wifi_refresh())
+        wrow = Gtk.Box(spacing=10)
+        for w in (self.wifi_dd, self.wifi_pass, self.wifi_btn, self.wifi_again):
+            wrow.append(w)
+        self.wifi_box.append(wrow)
+        self.wifi_box.set_visible(bool(wifi_cards()))
+        box.append(self.wifi_box)
         self.net_auto = self.card(None, "Automatic  (recommended)", "systemd-networkd: DHCPv4 and IPv6 router advertisements on every card.", True)
         self.net_static = self.card(self.net_auto, "Static address", "A fixed IPv4 and/or IPv6 address, gateway and DNS servers on one card.")
         row = Gtk.Box(spacing=16, homogeneous=True)
@@ -336,8 +402,95 @@ class Installer(Gtk.ApplicationWindow):
         def check():
             ok = online()
             GLib.idle_add(lambda: (self.net_status.set_text(
-                f"Now: {addrs}. Internet: {'yes, the Debian mirror answers' if ok else 'NO, the Debian mirror does not answer (a static address may be needed)'}."), False)[1])
+                f"Now: {addrs}. Internet: {'yes, the Debian mirror answers' if ok else 'NO, the Debian mirror does not answer (' + ('join a Wi-Fi network below, or ' if wifi_cards() else '') + 'a static address may be needed)'}."), False)[1])
         threading.Thread(target=check, daemon=True).start()
+
+    # --- Wi-Fi ------------------------------------------------------------------------
+    def wifi_refresh(self, scan=True):
+        """List the networks in range and the one in use (in the background: a scan takes seconds)."""
+        cards = wifi_cards()
+        self.wifi_box.set_visible(bool(cards))
+        if not cards or self.wifi_busy:
+            return
+        self.wifi_busy = True
+        self.wifi_btn.set_sensitive(False)
+        self.wifi_again.set_sensitive(False)
+
+        def work():
+            rows, cur = wifi_networks(scan), wifi_now()
+            try:
+                auto = open("/run/w3bs-wifi.auto", encoding="utf-8").read().strip()
+            except OSError:
+                auto = ""
+            GLib.idle_add(self.wifi_show, rows, cur, auto)
+        threading.Thread(target=work, daemon=True).start()
+
+    def wifi_show(self, rows, cur, auto):
+        self.wifi_busy = False
+        self.wifi_rows, self.wifi_cur = rows, cur
+        names = [f"{ssid}   ·   {'open' if sec == 'open' else 'password'}   ·   signal {bars}/4" for bars, sec, _, ssid in rows]
+        self.wifi_dd.set_model(Gtk.StringList.new(names or ["No Wi-Fi network in range"]))
+        pick = next((i for i, r in enumerate(rows) if cur and r[3] == cur[0]), 0)
+        if names:
+            self.wifi_dd.set_selected(pick)
+        if cur:
+            how = "an open network, joined by itself" if auto == cur[0] else "an open network" if cur[1] == "open" else "password saved"
+            self.wifi_state.set_text(f"Connected to “{cur[0]}” ({how}). The installed system keeps it. Pick another network to switch.")
+        elif rows:
+            self.wifi_state.set_text("Not connected. An open network that reaches the internet is joined by itself when no cable is online; "
+                                     "pick a network here to join it now.")
+        else:
+            self.wifi_state.set_text("No Wi-Fi network in range. Move closer and look again, or use a cable.")
+        self.wifi_again.set_sensitive(True)
+        self.wifi_selected()
+        return False
+
+    def wifi_selected(self):
+        i = self.wifi_dd.get_selected()
+        row = self.wifi_rows[i] if 0 <= i < len(self.wifi_rows) else None
+        on_it = bool(row and self.wifi_cur and row[3] == self.wifi_cur[0])
+        # A password is asked for a secured network iwd does not know yet.
+        self.wifi_pass.set_visible(bool(row and row[1] != "open" and row[2] == "-"))
+        self.wifi_btn.set_sensitive(bool(row) and not on_it and not self.wifi_busy)
+
+    def wifi_connect(self):
+        i = self.wifi_dd.get_selected()
+        if self.wifi_busy or not 0 <= i < len(self.wifi_rows):
+            return
+        _, sec, _, ssid = self.wifi_rows[i]
+        secret = self.wifi_pass.get_text() if self.wifi_pass.get_visible() else ""
+        if self.wifi_pass.get_visible() and not 8 <= len(secret) <= 63:
+            self.net_err.set_text("A Wi-Fi password is 8 to 63 characters.")
+            return
+        self.net_err.set_text("")
+        self.wifi_busy = True
+        self.wifi_btn.set_sensitive(False)
+        self.wifi_again.set_sensitive(False)
+        self.wifi_state.set_text(f"Joining “{ssid}”…")
+
+        def work():
+            args, tmp = ["connect", ssid], None
+            if secret:
+                fd, tmp = tempfile.mkstemp(prefix="w3bs-wifi-", dir="/run" if os.access("/run", os.W_OK) else None)
+                with os.fdopen(fd, "w") as f:
+                    f.write(secret + "\n")
+                args += ["--passphrase-file", tmp]
+            ok, _, said = wifi_run(*args)
+            if tmp:
+                os.unlink(tmp)
+            GLib.idle_add(self.wifi_joined, ok, said)
+        threading.Thread(target=work, daemon=True).start()
+
+    def wifi_joined(self, ok, said):
+        self.wifi_busy = False
+        if ok:
+            self.wifi_pass.set_text("")
+        else:
+            self.net_err.set_text(f"Wi-Fi: {said or 'the network could not be joined'}.")
+        self.wifi_refresh(scan=False)
+        # DHCP on the new network takes a few seconds: check the internet again after it.
+        GLib.timeout_add(6000, lambda: (self.refresh_net(), False)[1])
+        return False
 
     def net_args(self):
         if not self.net_static.get_active():
@@ -446,6 +599,7 @@ class Installer(Gtk.ApplicationWindow):
             self.fill_review()
         if name == "net":
             self.refresh_net()
+            self.wifi_refresh()
         self.update_buttons()
 
     def update_buttons(self):
@@ -571,6 +725,8 @@ class Installer(Gtk.ApplicationWindow):
             f"Time zone:  {dd_value(self.tz)}",
             f"Computer name:  {self.hostname.get_text().strip()}",
             f"Network:  {'static ' + ' '.join(a for a in self.net_args() if not a.startswith('--')) if self.net_static.get_active() else 'automatic (DHCPv4 and IPv6 on every card)'}",
+            *([f"Wi-Fi:  “{self.wifi_cur[0]}” ({'open network' if self.wifi_cur[1] == 'open' else 'password saved'}), kept on the installed system"]
+              if self.wifi_cur else ["Wi-Fi:  not connected (iwd is installed: iwctl)"] if wifi_cards() else []),
             f"Web page:  {'https://' + self.domain.get_text().strip() if self.domain.get_text().strip() else 'http://' + self.hostname.get_text().strip() + ' (no domain: no HTTPS)'}",
             f"User:  {self.username.get_text().strip()} ({self.fullname.get_text().strip()}), administrator (sudo)",
             f"Root:  {'password set (su, console login)' if self.rpw1.get_text() else 'locked (administrators use sudo)'}",

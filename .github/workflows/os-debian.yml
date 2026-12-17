@@ -67,6 +67,7 @@ jobs:
         include:
           - { id: uefi-server-cidata, firmware: uefi, flags: "--cidata" }
           - { id: bios-encrypt, firmware: bios, flags: "--encrypt" }
+          - { id: uefi-server-wifi, firmware: uefi, flags: "--wifi" }
           - { id: uefi-desktop, firmware: uefi, flags: "--desktop" }
           - { id: uefi-gui, firmware: uefi, flags: "--gui" }
     name: Install + boot (${{ matrix.firmware }} ${{ matrix.flags }})
@@ -115,7 +116,7 @@ jobs:
           (cd iso && sha256sum -c SHA256SUMS)
           size=$(stat -c %s "iso/$iso"); sha=$(sha256sum "iso/$iso" | cut -d' ' -f1)
           notes="W3BS OS $V installer for x86-64 PCs and servers (UEFI and BIOS; Secure Boot off).
-          Debian 13 \"trixie\" based, systemd. The live system brings up the network by itself (DHCP and IPv6 on every card) and SSH with a one-time root password shown on the screen.
+          Debian 13 \"trixie\" based, systemd. The live system brings up the network by itself (DHCP and IPv6 on every card; without a cable, an open Wi-Fi network in range is joined by itself) and SSH with a one-time root password shown on the screen.
           Passed the QEMU install test (UEFI plain, BIOS + LUKS2) in run ${{ github.run_id }}. sha256 $sha"
           gh release create "$tag" --target "$GITHUB_SHA" --latest=false --title "W3BS OS $V (Debian 13)" --notes "$notes" "iso/$iso" iso/SHA256SUMS
           base="https://github.com/$GH_REPO/releases/download/$tag"

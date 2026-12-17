@@ -2,6 +2,8 @@
 # W3BS OS live system: networkd + resolved, SSH with the one-time password, branding.
 set -e
 systemctl enable systemd-networkd systemd-resolved ssh w3bs-live-ssh w3bs-live-net
+# Wi-Fi: iwd for the cards, w3bs-live-wifi joins an open network when nothing wired is online.
+systemctl enable iwd w3bs-live-wifi
 # live-boot writes /etc/network/interfaces (DHCP on the card) for ifupdown. On a VPS without DHCP
 # its client falls back to a 169.254.x address and replaces the default route, cutting off the
 # static address systemd-networkd set: networkd alone runs the network here.
