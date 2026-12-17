@@ -6,6 +6,8 @@ ConditionPathExists=/run/live/medium
 ConditionKernelCommandLine=!w3bs.wifi=off
 
 [Service]
+# Laptops often start with the radio soft-blocked (airplane mode).
+ExecStartPre=-/usr/sbin/rfkill unblock wlan
 ExecStart=/usr/local/sbin/w3bs-wifi auto
 Restart=on-failure
 RestartSec=10

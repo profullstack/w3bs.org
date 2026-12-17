@@ -239,7 +239,8 @@ class Installer(Gtk.ApplicationWindow):
         root.append(footer)
         self.set_child(root)
 
-        for build in (self.page_type, self.page_desktop, self.page_locale, self.page_net, self.page_user,
+        # The network (and Wi-Fi) is the second screen: nothing installs without it.
+        for build in (self.page_type, self.page_net, self.page_desktop, self.page_locale, self.page_user,
                       self.page_disk, self.page_review, self.page_progress, self.page_done):
             name, widget = build()
             self.stack.add_named(widget, name)
@@ -333,11 +334,16 @@ class Installer(Gtk.ApplicationWindow):
         self.kb_variant.set_selected(0)
 
     def page_net(self):
-        sc, box = self.page("NETWORK", "How does this machine reach the internet?",
-                            "Automatic works on most networks and VPSes: DHCP and IPv6 on every card, like the "
-                            "live system. Choose static when your provider gave you a fixed address.")
+        sc, box = self.page("NETWORK AND WI-FI", "How does this machine reach the internet?",
+                            "Wi-Fi is on: an open network is joined by itself, and you can pick another or type a password "
+                            "here. With a cable, automatic works on most networks; choose static when your provider gave "
+                            "you a fixed address.")
         self.net_status = label("", "muted")
         box.append(self.net_status)
+        # A Wi-Fi card this system cannot drive, or one switched off: said here, never hidden.
+        self.wifi_note = label("", "error")
+        self.wifi_note.set_visible(False)
+        box.append(self.wifi_note)
         # Wi-Fi (only with a Wi-Fi card): the live system joins an open network by itself; this
         # block shows it and joins another one, with its password, when asked.
         self.wifi_rows, self.wifi_cur, self.wifi_busy = [], None, False
@@ -410,7 +416,14 @@ class Installer(Gtk.ApplicationWindow):
         """List the networks in range and the one in use (in the background: a scan takes seconds)."""
         cards = wifi_cards()
         self.wifi_box.set_visible(bool(cards))
-        if not cards or self.wifi_busy:
+        if not cards:
+            def why():
+                _, out, _ = wifi_run("summary", timeout=20)
+                GLib.idle_add(lambda: (self.wifi_note.set_text(out.strip()), self.wifi_note.set_visible(bool(out.strip())), False)[2])
+            threading.Thread(target=why, daemon=True).start()
+            return
+        self.wifi_note.set_visible(False)
+        if self.wifi_busy:
             return
         self.wifi_busy = True
         self.wifi_btn.set_sensitive(False)

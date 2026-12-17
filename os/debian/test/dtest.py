@@ -78,13 +78,17 @@ try:
                       "printf 'interface=wlan1\\ndriver=nl80211\\nssid=W3BS-Secure\\nhw_mode=g\\nchannel=6\\nwpa=2\\nwpa_key_mgmt=WPA-PSK\\nrsn_pairwise=CCMP\\nwpa_passphrase=w3bs-wifi-pass\\n' > /tmp/psk.conf; "
                       "hostapd -B /tmp/open.conf /tmp/psk.conf >/tmp/hostapd.log 2>&1; echo HOSTAPD=$?", 600)
         check("wifi rig: hostapd runs an open and a password network", "HOSTAPD=0" in o, o)
-        time.sleep(30)  # the service's own rounds: with the cable online it must stay off Wi-Fi
-        _, o = vm.sh("w3bs-wifi list | tr '\\t' '|' | sed 's/^/NET=/'; w3bs-wifi status | tr '\\t' '|' | sed 's/^/ST=/'; systemctl is-active w3bs-live-wifi | sed 's/^/SVC=/'", 120)
+        # Wi-Fi is on from the start: the service itself (nobody runs a command) joins the open
+        # network, with the cable in.
+        _, o = vm.sh("for i in $(seq 1 60); do w3bs-wifi status | grep -q connected && break; sleep 2; done; "
+                     "w3bs-wifi list | tr '\\t' '|' | sed 's/^/NET=/'; w3bs-wifi status | tr '\\t' '|' | sed 's/^/ST=/'; systemctl is-active w3bs-live-wifi | sed 's/^/SVC=/'; "
+                     "sed 's/^/JOINED=/' /run/w3bs-wifi.auto; w3bs-wifi summary | sed 's/^/SUM=/'; w3bs-wifi doctor > /tmp/doc 2>&1; echo DOCTOR=$?; grep -c 'W3BS Open Test' /tmp/doc | sed 's/^/DOCNETS=/'", 300)
         check("wifi list: both networks, open and password told apart",
               re.search(r"NET=\d\|open\|[^|]*\|W3BS Open Test", o) is not None and re.search(r"NET=\d\|psk\|[^|]*\|W3BS-Secure", o) is not None, o)
-        check("wifi stays off while a cable is online (the service is running)", "ST=wlan2|disconnected" in o and "SVC=active" in o, o)
-        _, o = vm.sh("w3bs-wifi auto --once --force; echo AUTO=$?; w3bs-wifi status | tr '\\t' '|' | sed 's/^/ST=/'; sed 's/^/JOINED=/' /run/w3bs-wifi.auto", 240)
-        check("wifi: the open network is joined by itself", "AUTO=0" in o and "ST=wlan2|connected|open|W3BS Open Test" in o and "JOINED=W3BS Open Test" in o, o)
+        check("wifi: the service joins the open network by itself (cable in)",
+              "SVC=active" in o and "ST=wlan2|connected|open|W3BS Open Test" in o and "JOINED=W3BS Open Test" in o, o)
+        check("wifi: the first-screen line names the network", 'SUM=Wi-Fi: connected to "W3BS Open Test" (open network)' in o, o)
+        check("wifi doctor runs and lists what the card sees", "DOCTOR=0" in o and re.search(r"DOCNETS=[1-9]", o) is not None, o)
         _, o = vm.sh("printf 'not-the-password\\n' > /tmp/wbad; printf 'w3bs-wifi-pass\\n' > /tmp/wpw; "
                      "w3bs-wifi connect W3BS-Secure --passphrase-file /tmp/wbad; echo BAD=$?; ls /var/lib/iwd | grep -c Secure | sed 's/^/BADKEPT=/'", 240)
         check("wifi: a wrong password fails and is not remembered", "BAD=1" in o and "BADKEPT=0" in o, o)
