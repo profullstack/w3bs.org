@@ -2105,6 +2105,14 @@ fleet-bar {
   grid-column: 2 / 4;
   font-size: 12px;
 }
+.fleet-volume-mount {
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.fleet-volume-large {
+  vertical-align: 1px;
+  padding: 1px 5px;
+}
 .fleet-bar {
   height: 8px;
   border-radius: 4px;

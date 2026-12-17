@@ -1,5 +1,7 @@
 // w3bs.org/fleet: renders the signed-in person's fleet (joined machines merged with the
 // OpenDevice inventory, through @profullstack/fleet on the server) and refreshes every 10 s.
+import { bytes, volumeRows } from './fleet-volumes.js';
+
 const data = JSON.parse(document.getElementById('fleet-data').textContent);
 const list = document.getElementById('fleet-list');
 const summaryBox = document.getElementById('fleet-summary');
@@ -113,16 +115,6 @@ const costText = (monthly, billed) => {
   const billedLabel = billedText(billed);
   return billedLabel ? `~${base} / mo · ${billedLabel}` : `${base} / mo`;
 };
-const bytes = (n) => {
-  if (!Number.isFinite(n)) return '?';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let i = 0;
-  while (n >= 1024 && i < units.length - 1) {
-    n /= 1024;
-    i++;
-  }
-  return `${n.toFixed(n < 10 && i ? 1 : 0)} ${units[i]}`;
-};
 const pct = (part) =>
   part && part.total ? Math.round(((part.total - part.available) / part.total) * 100) : null;
 const ago = (iso) => {
@@ -169,10 +161,30 @@ function card(machine) {
         : '',
     ),
   ];
+  const values = [memPct, diskPct];
+  // Attached volumes (extra disks next to the root filesystem), one meter each: the mount
+  // point, how full it is, free of size, and a mark on the large ones. Machines without
+  // any show nothing extra.
+  for (const volume of volumeRows(machine)) {
+    const node = meter('Volume', volume.used_pct, volume.detail);
+    node.classList.add('fleet-volume');
+    node.title = volume.title;
+    node
+      .querySelector('.fleet-meter-detail')
+      .prepend(
+        el('code', { className: 'fleet-volume-mount', textContent: volume.mount }),
+        ' ',
+        volume.large
+          ? el('span', { className: 'pill green fleet-volume-large', textContent: 'Large' })
+          : null,
+        volume.large ? ' ' : '',
+      );
+    meters.push(node);
+    values.push(volume.used_pct);
+  }
   // Width via the CSSOM, which a style-src 'self' CSP allows (inline style attributes it does not).
   meters.forEach((node, index) => {
-    const value = index ? diskPct : memPct;
-    node.querySelector('.fleet-fill').style.width = `${Math.min(100, value ?? 0)}%`;
+    node.querySelector('.fleet-fill').style.width = `${Math.min(100, values[index] ?? 0)}%`;
   });
   const device = machine.device;
   const facts = [

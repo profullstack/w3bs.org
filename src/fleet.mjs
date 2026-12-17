@@ -206,6 +206,47 @@ function cleanName(value, fallback) {
     .slice(0, 60);
   return name || fallback;
 }
+// Attached volumes (w3bs 0.1.30+): extra disks an agent found mounted next to its root
+// filesystem. The report is untrusted: a bad entry is dropped, never the whole report.
+export const VOLUME_LIMITS = { count: 16, scanned: 64, mount: 256, device: 128, fs: 32 };
+export const LARGE_VOLUME_BYTES = 100 * 1024 ** 3;
+const MAX_VOLUME_BYTES = 2 ** 63; // 8 EiB: more than any filesystem reports
+// Printable, no control or bidi-override characters (a mount point is shown on the page).
+const plainText = (value, max) =>
+  typeof value === 'string' &&
+  value.length > 0 &&
+  value.length <= max &&
+  !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
+export function cleanVolumes(value) {
+  if (!Array.isArray(value)) return undefined; // an agent too old to report them
+  const seen = new Set();
+  const out = [];
+  for (const entry of value.slice(0, VOLUME_LIMITS.scanned)) {
+    if (out.length >= VOLUME_LIMITS.count) break;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const { mount, device, fs, total, available } = entry;
+    if (!plainText(mount, VOLUME_LIMITS.mount) || !mount.startsWith('/') || mount === '/') continue;
+    if (!Number.isFinite(total) || total <= 0 || total > MAX_VOLUME_BYTES) continue;
+    if (!Number.isFinite(available) || available < 0 || available > total) continue;
+    if (seen.has(mount)) continue;
+    seen.add(mount);
+    out.push({
+      mount,
+      device: plainText(device, VOLUME_LIMITS.device) ? device : undefined,
+      fs: plainText(fs, VOLUME_LIMITS.fs) ? fs : undefined,
+      total: Math.floor(total),
+      available: Math.floor(available),
+    });
+  }
+  return out;
+}
+// What the API lists for a machine: always an array, each volume marked `large` at 100 GiB.
+const volumesOf = (info) =>
+  (Array.isArray(info?.volumes) ? info.volumes : []).map((volume) => ({
+    ...volume,
+    large: volume.total >= LARGE_VOLUME_BYTES,
+  }));
+
 // Only the fields the page shows, with types forced, so an agent cannot store
 // arbitrary blobs or markup.
 function cleanInfo(info) {
@@ -232,6 +273,7 @@ function cleanInfo(info) {
       mount: text(source.disk.mount, 64),
       ...pair(source.disk, ['total', 'available']),
     },
+    volumes: cleanVolumes(source.volumes),
     w3bs_version: text(source.w3bs_version, 32),
     desktop:
       source.desktop && typeof source.desktop === 'object'
@@ -273,6 +315,8 @@ export function createFleet(db, { events } = {}) {
     allow_actions: Boolean(Number(row.allow_actions)),
     permissions,
     info: JSON.parse(row.info),
+    // Attached volumes, always an array (empty for none, and for agents before 0.1.30).
+    volumes: volumesOf(JSON.parse(row.info)),
     actions,
   });
   async function permissionMap(machine, query = db) {
