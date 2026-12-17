@@ -195,7 +195,7 @@ fn command_out(program: &str, args: &[&str]) -> Option<String> {
 }
 
 #[cfg(unix)]
-fn disk(mount: &str) -> Option<(u64, u64)> {
+pub(crate) fn disk(mount: &str) -> Option<(u64, u64)> {
     let c = std::ffi::CString::new(mount).ok()?;
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
     // SAFETY: c is a valid NUL-terminated path and st is a properly sized out-parameter.
@@ -206,7 +206,8 @@ fn disk(mount: &str) -> Option<(u64, u64)> {
     Some((st.f_blocks as u64 * frsize, st.f_bavail as u64 * frsize))
 }
 #[cfg(not(unix))]
-fn disk(_: &str) -> Option<(u64, u64)> {
+#[allow(dead_code)]
+pub(crate) fn disk(_: &str) -> Option<(u64, u64)> {
     None
 }
 
@@ -256,6 +257,9 @@ pub fn collect_info(screen: Option<&Screen>, exec: bool) -> Value {
     if let Some((total, available)) = disk("/") {
         m.insert("disk".into(), json!({ "mount": "/", "total": total, "available": available }));
     }
+    // 0.1.30+: attached volumes (extra disks mounted next to the root filesystem). Always sent,
+    // empty when there are none, so the server can tell "none" from an agent too old to look.
+    m.insert("volumes".into(), Value::Array(crate::volumes::collect().iter().map(crate::volumes::Volume::to_json).collect()));
     m.insert("w3bs_version".into(), env!("CARGO_PKG_VERSION").into());
     let installed = on_path("w3bs-desktop") || home().is_some_and(|h| h.join(".local/bin/w3bs-desktop").is_file());
     let active = command_out("systemctl", &["--user", "is-active", "w3bs-desktop.service"]).is_some_and(|s| s == "active");

@@ -17,6 +17,7 @@ mod pty;
 mod screen;
 mod render;
 mod runner;
+mod volumes;
 
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};

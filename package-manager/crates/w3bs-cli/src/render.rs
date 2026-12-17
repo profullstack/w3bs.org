@@ -11,6 +11,50 @@ fn s(v: &Value) -> String {
     }
 }
 
+/// Volumes of 100 GiB or more get this mark, on the page and here.
+const LARGE_MARK: &str = "large";
+const LARGE_BYTES: f64 = 100.0 * 1024.0 * 1024.0 * 1024.0;
+
+/// A machine's attached volumes as the server lists them (`volumes`; older servers only
+/// have what the agent sent, in `info.volumes`).
+fn machine_volumes(m: &Value) -> Vec<Value> {
+    m["volumes"].as_array().or_else(|| m["info"]["volumes"].as_array()).cloned().unwrap_or_default()
+}
+
+/// The VOLUMES cell of `w3bs fleet ls`: "2 (4.1 TB)", or "-" for none.
+fn volume_summary(m: &Value) -> String {
+    let list = machine_volumes(m);
+    if list.is_empty() {
+        return "-".into();
+    }
+    let total: f64 = list.iter().filter_map(|v| v["total"].as_f64()).sum();
+    format!("{} ({})", list.len(), crate::volumes::human(total))
+}
+
+/// One row per attached volume across the fleet, for the table under `w3bs fleet ls`.
+fn volume_rows(machines: &[Value]) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for m in machines {
+        for v in machine_volumes(m) {
+            let (total, free) = (v["total"].as_f64(), v["available"].as_f64());
+            rows.push(vec![
+                s(&m["name"]),
+                s(&v["mount"]),
+                total.map(crate::volumes::human).unwrap_or_else(|| "?".into()),
+                free.map(crate::volumes::human).unwrap_or_else(|| "?".into()),
+                match (free, total) {
+                    (Some(a), Some(t)) if t > 0.0 => format!("{:.0}%", 100.0 * (1.0 - a / t)),
+                    _ => "-".into(),
+                },
+                s(&v["fs"]),
+                s(&v["device"]),
+                if total.is_some_and(|t| t >= LARGE_BYTES) { LARGE_MARK.into() } else { String::new() },
+            ]);
+        }
+    }
+    rows
+}
+
 fn table(headers: &[&str], rows: Vec<Vec<String>>) {
     let mut w: Vec<usize> = headers.iter().map(|h| h.len()).collect();
     for r in &rows {
@@ -491,11 +535,17 @@ pub fn human(r: &OperationResult) {
                         i["load"].get(0).and_then(|v| v.as_f64()).map(|v| format!("{v:.2}")).unwrap_or_else(|| "-".into()),
                         pct(&i["mem"]["available"], &i["mem"]["total"]),
                         pct(&i["disk"]["available"], &i["disk"]["total"]),
+                        volume_summary(m),
                         s(&m["id"]),
                     ]
                 })
                 .collect();
-            table(&["NAME", "CLASS", "ONLINE", "LAST SEEN", "OS", "LOAD", "MEM%", "DISK%", "ID"], rows);
+            table(&["NAME", "CLASS", "ONLINE", "LAST SEEN", "OS", "LOAD", "MEM%", "DISK%", "VOLUMES", "ID"], rows);
+            let volumes = volume_rows(&list);
+            if !volumes.is_empty() {
+                println!("\nAttached volumes ({LARGE_MARK} = 100 GB or more):");
+                table(&["MACHINE", "MOUNT", "SIZE", "FREE", "USED%", "FS", "DEVICE", ""], volumes);
+            }
             return;
         }
         "fleet.inventory.import" => {
@@ -831,5 +881,34 @@ pub fn human(r: &OperationResult) {
     }
     if let Some(n) = r.data.get("manager_update").and_then(|v| v.as_str()) {
         println!("{n}");
+    }
+}
+
+#[cfg(test)]
+mod volume_tests {
+    use super::*;
+    use serde_json::json;
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+
+    #[test]
+    fn fleet_ls_volume_cells() {
+        let seed = json!({ "name": "seed.vienna", "volumes": [
+            { "mount": "/mnt/vdb", "device": "/dev/vdb", "fs": "ext4", "total": 3700 * GIB, "available": 925 * GIB, "large": true },
+            { "mount": "/mnt/scratch", "device": "/dev/vdc", "fs": "xfs", "total": 50 * GIB, "available": 50 * GIB, "large": false },
+        ] });
+        // A server from before `volumes` was listed: only what the agent sent.
+        let old_server = json!({ "name": "old", "info": { "volumes": [{ "mount": "/data", "total": 100 * GIB, "available": 0 }] } });
+        let none = json!({ "name": "dev2", "info": {}, "volumes": [] });
+        let old_agent = json!({ "name": "legacy", "info": {} });
+        assert_eq!(volume_summary(&seed), "2 (3.7 TB)");
+        assert_eq!(volume_summary(&old_server), "1 (100 GB)");
+        assert_eq!(volume_summary(&none), "-");
+        assert_eq!(volume_summary(&old_agent), "-");
+        let rows = volume_rows(&[seed, old_server, none, old_agent]);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0], ["seed.vienna", "/mnt/vdb", "3.6 TB", "925 GB", "75%", "ext4", "/dev/vdb", "large"]);
+        assert_eq!(rows[1], ["seed.vienna", "/mnt/scratch", "50 GB", "50 GB", "0%", "xfs", "/dev/vdc", ""]);
+        assert_eq!(rows[2], ["old", "/data", "100 GB", "0 B", "100%", "-", "-", "large"]);
     }
 }
