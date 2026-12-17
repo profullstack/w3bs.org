@@ -797,7 +797,7 @@
       "vendor": "Anthropic",
       "license": "proprietary",
       "agentic": true,
-      "latest_version": "2.1.348"
+      "latest_version": "2.1.351"
     },
     {
       "id": "openai.com/codex",
@@ -835,7 +835,7 @@
       "vendor": "GitHub",
       "license": "proprietary",
       "agentic": true,
-      "latest_version": "1.0.127"
+      "latest_version": "1.0.128"
     },
     {
       "id": "aider.chat/aider",
@@ -944,7 +944,7 @@
       "vendor": "Alibaba Qwen",
       "license": "Apache-2.0",
       "agentic": true,
-      "latest_version": "0.30.3"
+      "latest_version": "0.30.5"
     },
     {
       "id": "kiro.dev/kiro-cli",
@@ -1188,7 +1188,7 @@
       "vendor": "Ollama",
       "license": "MIT",
       "agentic": false,
-      "latest_version": "0.40.22"
+      "latest_version": "0.40.23"
     },
     {
       "id": "github.com/fabric",
@@ -1207,7 +1207,7 @@
       "vendor": "Daniel Miessler",
       "license": "MIT",
       "agentic": false,
-      "latest_version": "1.4.608"
+      "latest_version": "1.4.610"
     },
     {
       "id": "w3bs.org/agentic-desktop-layer",
@@ -2100,7 +2100,7 @@
       "vendor": "Hanzo AI",
       "license": "Apache-2.0",
       "agentic": true,
-      "latest_version": "8.5.1517"
+      "latest_version": "8.5.1523"
     },
     {
       "id": "github.com/tuxcleaner",
