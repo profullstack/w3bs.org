@@ -523,12 +523,16 @@ if command -v smartctl >/dev/null 2>&1; then
 		fail "$DISK reports that it is FAILING (its own SMART health check). W3BS OS cannot be installed on a failing drive: replace it, or pick another disk with --disk"
 	fi
 fi
-# ext4, with one retry: some SSDs and eMMC return I/O errors on the discard pass mkfs runs first.
+# ext4, never with mkfs's discard pass: on some SSDs and most eMMC it takes hours on a whole
+# disk and ends in "Input/output error while writing out and closing file system". Nothing is
+# lost by skipping it (fstrim does the same later). One retry, for a device that was still settling.
 format_ext4() { # format_ext4 LABEL DEVICE WHAT
-	mkfs.ext4 -q -F -L "$1" "$2" >>"$LOG" 2>&1 && return 0
-	log "mkfs.ext4 failed on $2: retrying without discard"
-	say "Formatting $3 failed once; trying again without discard ..."
-	mkfs.ext4 -q -F -E nodiscard -L "$1" "$2" >>"$LOG" 2>&1 && return 0
+	local opts="nodiscard,lazy_itable_init=1,lazy_journal_init=1"
+	mkfs.ext4 -q -F -E "$opts" -L "$1" "$2" >>"$LOG" 2>&1 && return 0
+	log "mkfs.ext4 failed on $2: retrying once"
+	say "Formatting $3 failed once; trying again ..."
+	udevadm settle 2>/dev/null; sleep 3
+	mkfs.ext4 -q -F -E "$opts" -L "$1" "$2" >>"$LOG" 2>&1 && return 0
 	_de=$(disk_errors)
 	fail "cannot format $3 ($2). ${_de:+The drive reported errors: $_de }This is the drive refusing writes, not the installer: it is failing, full of bad sectors, or loose in its slot. Replace it or install to another disk"
 }
@@ -670,6 +674,8 @@ DHCP=yes
 IPv6AcceptRA=yes
 EOF
 in_target systemctl enable systemd-networkd systemd-resolved ssh >>"$LOG" 2>&1 || fail "cannot enable networkd/resolved/ssh"
+# The disk was formatted without a discard pass: the weekly trim does that work, in the background.
+in_target systemctl enable fstrim.timer >>"$LOG" 2>&1 || true
 # Wi-Fi: iwd joins the networks it knows, networkd does DHCP on the card (a wired card stays first).
 # The network this install ran over is carried along, so the machine is online at first boot.
 if [ -n "$WIFI_IFACES" ]; then
