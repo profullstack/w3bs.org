@@ -46,6 +46,8 @@ less
 vim-tiny
 eject
 gdisk
+# The drive's own health verdict before an install (smartctl -H): a failing disk stops it early.
+smartmontools
 # The graphical installer (w3bs-os-install-gui): GTK 4 under cage, software rendering
 cage
 python3-gi
