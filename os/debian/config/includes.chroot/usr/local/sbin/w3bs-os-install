@@ -173,6 +173,28 @@ wifi_firmware_packages() {
 	# shellcheck disable=SC2086
 	dpkg-query -S $pats 2>/dev/null | cut -d: -f1 | tr ',' '\n' | tr -d ' ' | grep '^firmware-' | sort -u
 }
+# The firmware packages this machine's display adapters and CPU load (non-free-firmware).
+# Without its firmware amdgpu does not start at all and the screen stays on the boot
+# framebuffer (simpledrm): the desktop then draws every frame on the CPU, at one resolution,
+# with tearing, and looks like it runs in a virtual machine. i915/xe and nouveau lose power
+# states or acceleration the same way. A virtual machine has none of these adapters, and its
+# CPU's microcode is the host's business.
+hw_firmware_packages() {
+	local d
+	for d in "${W3BS_PCI_ROOT:-/sys/bus/pci/devices}"/*; do
+		case "$(cat "$d/class" 2>/dev/null)" in 0x03*) ;; *) continue ;; esac
+		case "$(cat "$d/vendor" 2>/dev/null)" in
+			0x1002) echo firmware-amd-graphics ;;
+			0x8086) echo firmware-intel-graphics ;;
+			0x10de) echo firmware-nvidia-graphics; echo firmware-misc-nonfree ;;
+		esac
+	done | sort -u
+	grep -qs '^flags.* hypervisor' "${W3BS_CPUINFO:-/proc/cpuinfo}" && return 0
+	case "$(sed -n 's/^vendor_id[[:space:]]*: //p' "${W3BS_CPUINFO:-/proc/cpuinfo}" 2>/dev/null | head -n 1)" in
+		GenuineIntel) echo intel-microcode ;;
+		AuthenticAMD) echo amd64-microcode ;;
+	esac
+}
 # Pick a Wi-Fi network from the ones in range (interactive). Returns 0 once one is joined.
 wifi_menu() {
 	local list n pick ssid sec pf
@@ -589,6 +611,11 @@ if [ -n "$WIFI_IFACES" ]; then
 	for _p in $(wifi_firmware_packages); do PKGS="$PKGS,$_p"; done
 	log "wifi packages: $PKGS"
 fi
+# The display adapter's firmware and the CPU's microcode: a real machine's graphics driver
+# needs them to start (see hw_firmware_packages).
+HW_FIRMWARE=$(hw_firmware_packages | tr '\n' ' ')
+for _p in $HW_FIRMWARE; do PKGS="$PKGS,$_p"; done
+log "hardware firmware: ${HW_FIRMWARE:-none}"
 if [ "$BOOTMODE" = UEFI ]; then PKGS="$PKGS,grub-efi-amd64"; else PKGS="$PKGS,grub-pc"; fi
 debootstrap --arch=amd64 --components=main,contrib,non-free-firmware --include="$PKGS" "$SUITE" "$TARGET" "$MIRROR" >>"$LOG" 2>&1 \
 	|| fail "debootstrap failed (see $LOG)"

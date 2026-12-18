@@ -20,6 +20,12 @@ CI (`.github/workflows/os-debian.yml`) builds, tests and publishes `os-v1.2.<n>`
   key, or a card with no driver), and the second screen of both installers is where a network is
   switched or its password typed. `w3bs-wifi doctor` prints the card, driver, firmware errors,
   radio switch, networks in range and the joiner's log. Off: `w3bs.wifi=off`, or `--no-wifi`
+- Graphics firmware (1.2.16): the installed system gets the firmware its display adapter loads
+  (`firmware-amd-graphics`, `firmware-intel-graphics`, `firmware-nvidia-graphics`, by PCI
+  vendor) and the CPU's microcode. Without it amdgpu never starts, the screen stays on the boot
+  framebuffer (simpledrm) and the desktop is drawn on the CPU: it looks like a virtual machine.
+  On a system installed before 1.2.16:
+  `sudo apt install firmware-amd-graphics firmware-intel-graphics`, then reboot
 - SSH on by default: random one-time root password (w3bs-live-ssh.service), shown on tty1 with
   `ssh root@<address>`; tty1 and ttyS0 log root in on the machine's own consoles
 - tty1 asks how to install: **1 graphical** (default when there is a display adapter), 2 text,
