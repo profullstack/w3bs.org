@@ -43,7 +43,8 @@ Apps:
   account    w3bs login               sign in to your W3BS account (opens the browser; works
                                       over SSH: shows a code to enter at w3bs.org/device)
              w3bs whoami / logout     show or end this machine's session
-  fleet      w3bs fleet join <token>  add this machine to your fleet on w3bs.org/fleet
+  fleet      w3bs fleet join          add this machine to your fleet (after w3bs login; or a
+                                      token from w3bs.org/fleet: w3bs fleet join <token>)
              w3bs fleet ls            your machines, online state and health
              w3bs fleet run claude    run an AI agent (any command) here, mirrored to w3bs.org/fleet/agents:
                                       your phone answers its questions with one tap
@@ -641,11 +642,11 @@ enum PublishKeyCmd {
 
 #[derive(Subcommand, Clone)]
 enum FleetCmd {
-    /// Add this machine to your fleet with a one-time token from w3bs.org/fleet, and start
-    /// its agent as a systemd service
+    /// Add this machine to your fleet and start its agent as a systemd service. With no token
+    /// it joins the fleet of the account signed in here (`w3bs login` first)
     Join {
-        /// The join token shown on w3bs.org/fleet (fj_…)
-        token: String,
+        /// The join token shown on w3bs.org/fleet (fj_…); leave it out after `w3bs login`
+        token: Option<String>,
         /// Name shown on w3bs.org/fleet (default: the hostname)
         #[arg(long)]
         name: Option<String>,
@@ -1601,7 +1602,7 @@ async fn run_fleet(cmd: FleetCmd) -> (&'static str, w3bs_core::Result<OperationR
             if let Some(Err(e)) = share.as_ref().map(|s| screen::check_addr(&s.vnc)) {
                 return ("fleet.join", Err(w3bs_core::Error::usage("BAD_VNC_ADDRESS", e)));
             }
-            ("fleet.join", account("fleet.join", &a, |o| async move { fleet::join(&o, &token, name.as_deref(), no_service, share, allow_exec).await }).await)
+            ("fleet.join", account("fleet.join", &a, |o| async move { fleet::join(&o, token.as_deref(), name.as_deref(), no_service, share, allow_exec).await }).await)
         }
         FleetCmd::Screen { action, config } => {
             let change = match action {

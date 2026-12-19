@@ -515,7 +515,7 @@ pub fn human(r: &OperationResult) {
         "fleet.ls" => {
             let list = r.data["machines"].as_array().cloned().unwrap_or_default();
             if list.is_empty() {
-                println!("No machines yet. Add one on {}/fleet, then run `w3bs fleet join <token>` on it.", s(&r.data["origin"]));
+                println!("No machines yet. Add one on {}/fleet, then run `w3bs fleet join <token>` on it, or `w3bs login` and `w3bs fleet join` there.", s(&r.data["origin"]));
                 return;
             }
             let pct = |part: &Value, total: &Value| match (part.as_f64(), total.as_f64()) {

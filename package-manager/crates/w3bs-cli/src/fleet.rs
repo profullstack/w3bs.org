@@ -1,5 +1,6 @@
 //! `w3bs fleet`: this machine as part of your fleet on w3bs.org/fleet.
 //!
+//! `w3bs fleet join` (signed in with `w3bs login`) makes a join token itself;
 //! `w3bs fleet join <token>` enrolls the machine with a one-time token made on
 //! w3bs.org/fleet and installs a systemd service running `w3bs fleet agent`, which reports
 //! the machine's health every 30 seconds and runs the few actions the owner may queue from
@@ -119,7 +120,7 @@ pub fn load_config(path: &Path) -> Result<Option<Config>> {
 }
 
 fn require_config(path: &Path) -> Result<Config> {
-    load_config(path)?.ok_or_else(|| Error::package("NOT_IN_FLEET", "This machine has not joined a fleet. Get a join command on w3bs.org/fleet, then run: w3bs fleet join <token>"))
+    load_config(path)?.ok_or_else(|| Error::package("NOT_IN_FLEET", "This machine has not joined a fleet. Get a join command on w3bs.org/fleet, then run: w3bs fleet join <token> (or: w3bs login, then w3bs fleet join)"))
 }
 
 /// Atomic write (temp file + rename), file 0600, directory 0700.
@@ -982,12 +983,29 @@ fn server_error(code: &'static str, status: u16, body: &Value) -> Error {
 
 // ------------------------------------------------------------------ commands
 
-pub async fn join(origin: &str, token: &str, name: Option<&str>, no_service: bool, screen: Option<Screen>, allow_exec: bool) -> Result<Value> {
+pub async fn join(origin: &str, token: Option<&str>, name: Option<&str>, no_service: bool, screen: Option<Screen>, allow_exec: bool) -> Result<Value> {
     let path = config_path(None)?;
     if let Some(c) = load_config(&path)? {
         return Err(Error::usage("ALREADY_JOINED", format!("This machine is already in a fleet as {} on {}. Run `w3bs fleet leave` first.", c.name, c.origin)));
     }
     let client = http();
+    // No token: the account signed in on this machine (`w3bs login`) makes one for it, so
+    // nobody has to copy an fj_ token from another screen.
+    let mut owner = None;
+    let token = match token {
+        Some(t) => t.to_owned(),
+        None => {
+            let bearer = auth::access_token(origin).await?;
+            let ask = json!({ "name": name.unwrap_or_default(), "allowActions": true, "allowExec": allow_exec });
+            let (status, v) = call(&client, reqwest::Method::POST, &format!("{origin}/api/fleet/tokens"), Some(&bearer), Some(&ask)).await?;
+            if status != 200 {
+                return Err(server_error("FLEET_TOKEN_FAILED", status, &v));
+            }
+            let t = v["token"].as_str().ok_or_else(|| Error::package("FLEET_TOKEN_FAILED", "the server sent no join token"))?.to_owned();
+            owner = Some(bearer);
+            t
+        }
+    };
     let mut body = json!({ "token": token, "info": collect_info(screen.as_ref(), allow_exec) });
     if let Some(n) = name {
         body["name"] = n.into();
@@ -1007,7 +1025,7 @@ pub async fn join(origin: &str, token: &str, name: Option<&str>, no_service: boo
         allow_exec,
     };
     save_config(&path, &c)?;
-    let (service, notes) = if no_service {
+    let (service, mut notes) = if no_service {
         ("skipped", vec![format!("run the agent yourself: {} fleet agent", stable_exe())])
     } else {
         match install_service(&path) {
@@ -1015,6 +1033,16 @@ pub async fn join(origin: &str, token: &str, name: Option<&str>, no_service: boo
             Err(why) => ("none", vec![format!("could not install the service ({why}); run the agent yourself: {} fleet agent", stable_exe())]),
         }
     };
+    // Joined by its signed-in owner with --allow-exec: both of the owner's yeses are given, so
+    // grant the machine's Run commands permission too instead of sending them to the web page.
+    if let (Some(bearer), true) = (owner.as_deref(), allow_exec) {
+        let grant = json!({ "permission": "terminal.exec", "enabled": true });
+        let url = format!("{origin}/api/fleet/machines/{}/permissions", c.machine_id);
+        match call(&client, reqwest::Method::PATCH, &url, Some(bearer), Some(&grant)).await {
+            Ok((200, _)) => notes.push("Run commands is on for this machine (w3bs fleet run CMD --on it)".into()),
+            _ => notes.push(format!("could not turn on Run commands for this machine; grant it on {origin}/fleet")),
+        }
+    }
     Ok(json!({
         "origin": c.origin, "machine_id": c.machine_id, "name": c.name,
         "allow_actions": c.allow_actions, "interval": c.interval,
