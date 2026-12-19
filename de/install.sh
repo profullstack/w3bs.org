@@ -161,7 +161,7 @@ fi
 for f in "$stage"/default/hypr/*.conf "$stage/bin/w3bs-de"; do
   [ -f "$f" ] && sed -i "s|@W3BS_DE_SHARE@|$SHARE|g; s|@W3BS_DE_VERSION@|$version|g" "$f"
 done
-chmod 755 "$stage/bin/w3bs-de"
+chmod 755 "$stage"/bin/*
 rm -rf "$SHARE.old"
 [ -d "$SHARE" ] && mv "$SHARE" "$SHARE.old"
 mv "$stage" "$SHARE"

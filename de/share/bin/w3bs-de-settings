@@ -1,0 +1,545 @@
+#!/bin/sh
+# w3bs-de-settings: W3BS DE system settings. Run as `w3bs-de settings` (SUPER + I).
+#
+#   w3bs-de settings                 the Settings menus (trackpad, pointer, keyboard, display,
+#                                    sound, Wi-Fi, appearance, power, date and time, about)
+#   w3bs-de settings list            every setting and its value (KEY=value)
+#   w3bs-de settings get KEY
+#   w3bs-de settings set KEY VALUE   change one and apply it now
+#   w3bs-de settings unset KEY       back to the default
+#   w3bs-de settings apply           write the Hyprland and idle files again and reload
+#
+# Settings live in ~/.config/w3bs-de/settings (KEY=value). They are written to
+# ~/.config/w3bs-de/hypr/settings.lua, which the W3BS DE defaults load before your own
+# user.lua, so anything you put in user.lua still wins.
+set -u
+
+SHARE="${W3BS_DE_SHARE:-$HOME/.local/share/w3bs-de}"
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/w3bs-de"
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/w3bs-de"
+D="$SHARE/default"
+FILE="$CONF/settings"
+TAB="$(printf '\t')"
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'w3bs-de settings: %s\n' "$*" >&2; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+note() { if have notify-send; then notify-send -a w3bs-de "Settings" "$*" 2>/dev/null; else say "$*"; fi; }
+
+# ---------------------------------------------------------------- the settings
+
+# KEY<TAB>default<TAB>kind<TAB>what it is.  kind: bool, num, text.
+KEYS="touchpad.tap_to_click${TAB}on${TAB}bool${TAB}Tap to click
+touchpad.natural_scroll${TAB}on${TAB}bool${TAB}Natural scrolling on the trackpad
+touchpad.disable_while_typing${TAB}on${TAB}bool${TAB}Ignore the trackpad while typing
+touchpad.clickfinger${TAB}off${TAB}bool${TAB}Two-finger click is a right click
+touchpad.tap_and_drag${TAB}on${TAB}bool${TAB}Tap, then drag
+touchpad.scroll_factor${TAB}1${TAB}num${TAB}Trackpad scroll speed (0.2 to 3)
+pointer.speed${TAB}0${TAB}num${TAB}Pointer speed (-1 slowest to 1 fastest)
+pointer.accel${TAB}adaptive${TAB}text${TAB}Pointer acceleration: adaptive or flat
+pointer.natural_scroll${TAB}off${TAB}bool${TAB}Natural scrolling on a mouse
+pointer.left_handed${TAB}off${TAB}bool${TAB}Left-handed buttons
+keyboard.layout${TAB}${TAB}text${TAB}Keyboard layout (xkb name: us, gb, de, fr ...)
+keyboard.options${TAB}${TAB}text${TAB}Keyboard options (xkb: ctrl:nocaps, caps:escape ...)
+keyboard.repeat_rate${TAB}25${TAB}num${TAB}Key repeat, characters per second
+keyboard.repeat_delay${TAB}600${TAB}num${TAB}Delay before a held key repeats, ms
+display.scale${TAB}auto${TAB}text${TAB}Display scale (auto, 1, 1.25, 1.5, 2 ...)
+display.mode${TAB}preferred${TAB}text${TAB}Display mode (preferred, or 1920x1080@60)
+appearance.animations${TAB}on${TAB}bool${TAB}Window animations
+appearance.rounding${TAB}6${TAB}num${TAB}Window corner radius, pixels
+appearance.gaps${TAB}8${TAB}num${TAB}Gap around windows, pixels
+power.lock_minutes${TAB}10${TAB}num${TAB}Lock after this many idle minutes (0: never)
+power.screen_off_minutes${TAB}15${TAB}num${TAB}Screen off after this many idle minutes (0: never)"
+
+key_field() { say "$KEYS" | awk -F "$TAB" -v k="$1" -v n="$2" '$1 == k { print $n; found = 1 } END { exit !found }'; }
+known() { key_field "$1" 1 >/dev/null; }
+
+# get KEY: the saved value, else the default.
+get() {
+  v=""
+  [ -f "$FILE" ] && v="$(sed -n "s/^$(say "$1" | sed 's/\./\\./g')=//p" "$FILE" | tail -n 1)"
+  if [ -n "$v" ] || { [ -f "$FILE" ] && grep -q "^$1=" "$FILE"; }; then say "$v"; else key_field "$1" 2; fi
+}
+is_set() { [ -f "$FILE" ] && grep -q "^$1=" "$FILE"; }
+
+# Values go into Lua strings and a config file: letters, digits and a few signs only.
+clean() { say "$1" | tr -cd 'A-Za-z0-9 _.,:@+x-' | cut -c1-80; }
+
+check() { # check KEY VALUE -> the normalised value, or fails with a reason
+  kind="$(key_field "$1" 3)" || die "unknown setting: $1 (w3bs-de settings list)"
+  v="$(clean "$2")"
+  case "$kind" in
+    bool) case "$v" in on|true|yes|1) say on ;; off|false|no|0) say off ;; *) die "$1 is on or off" ;; esac ;;
+    num) case "$v" in ''|*[!0-9.-]*|*.*.*|?*-*) die "$1 takes a number" ;; *) say "$v" ;; esac ;;
+    *) say "$v" ;;
+  esac
+}
+
+put() { # put KEY VALUE (no apply)
+  v="$(check "$1" "$2")" || exit 1
+  mkdir -p "$CONF"
+  tmp="$FILE.tmp.$$"
+  { [ -f "$FILE" ] && grep -v "^$1=" "$FILE"; say "$1=$v"; } > "$tmp" && mv "$tmp" "$FILE"
+}
+drop() { [ -f "$FILE" ] || return 0; tmp="$FILE.tmp.$$"; grep -v "^$1=" "$FILE" > "$tmp"; mv "$tmp" "$FILE"; }
+
+# ---------------------------------------------------------------- apply
+
+lbool() { if [ "$(get "$1")" = on ]; then printf true; else printf false; fi; }
+# A number inside a range, else the default.
+ranged() { awk -v v="$(get "$1")" -v lo="$2" -v hi="$3" -v d="$(key_field "$1" 2)" 'BEGIN { if (v !~ /^-?[0-9]+(\.[0-9]+)?$/ || v + 0 < lo || v + 0 > hi) v = d; print v + 0 }'; }
+
+write_lua() {
+  mkdir -p "$CONF/hypr"
+  out="$CONF/hypr/settings.lua"
+  {
+    say "-- Written by W3BS DE Settings (SUPER + I, or \`w3bs-de settings\`). Do not edit this file:"
+    say "-- it is rewritten whenever a setting changes. Your own Hyprland settings go in user.lua,"
+    say "-- which loads after this one and wins."
+    say "hl.config({"
+    say "  input = {"
+    say "    sensitivity = $(ranged pointer.speed -1 1),"
+    case "$(get pointer.accel)" in flat) say '    accel_profile = "flat",' ;; *) say '    accel_profile = "adaptive",' ;; esac
+    say "    natural_scroll = $(lbool pointer.natural_scroll),"
+    say "    left_handed = $(lbool pointer.left_handed),"
+    l="$(get keyboard.layout)"; [ -n "$l" ] && say "    kb_layout = \"$(clean "$l")\","
+    o="$(get keyboard.options)"; is_set keyboard.options && say "    kb_options = \"$(clean "$o")\","
+    say "    repeat_rate = $(ranged keyboard.repeat_rate 1 100),"
+    say "    repeat_delay = $(ranged keyboard.repeat_delay 100 2000),"
+    say "    touchpad = {"
+    say "      natural_scroll = $(lbool touchpad.natural_scroll),"
+    say "      tap_to_click = $(lbool touchpad.tap_to_click),"
+    say "      tap_and_drag = $(lbool touchpad.tap_and_drag),"
+    say "      disable_while_typing = $(lbool touchpad.disable_while_typing),"
+    say "      clickfinger_behavior = $(lbool touchpad.clickfinger),"
+    say "      scroll_factor = $(ranged touchpad.scroll_factor 0.2 3),"
+    say "    },"
+    say "  },"
+    say "  general = { gaps_in = $(awk -v g="$(ranged appearance.gaps 0 40)" 'BEGIN { print int(g / 2) }'), gaps_out = $(ranged appearance.gaps 0 40) },"
+    say "  decoration = { rounding = $(ranged appearance.rounding 0 30) },"
+    say "  animations = { enabled = $(lbool appearance.animations) },"
+    say "})"
+    if is_set display.scale || is_set display.mode; then
+      s="$(get display.scale)"; m="$(clean "$(get display.mode)")"
+      case "$s" in auto|'') s='"auto"' ;; *) s="$(ranged display.scale 0.5 4)" ;; esac
+      [ -n "$m" ] || m=preferred
+      say "hl.monitor({ output = \"\", mode = \"$m\", position = \"auto\", scale = $s })"
+    fi
+  } > "$out.tmp" && mv "$out.tmp" "$out"
+}
+
+# The idle file: dim, lock, screen off. `w3bs-de autostart` uses this one once it exists.
+write_idle() {
+  lock="$(ranged power.lock_minutes 0 600)"; off="$(ranged power.screen_off_minutes 0 600)"
+  out="$CONF/hypridle.conf"
+  {
+    say "# Written by W3BS DE Settings. Lock after $lock min, screen off after $off min (0: never)."
+    say "general {"
+    say "    lock_cmd = pidof hyprlock || hyprlock --config $D/hypr/hyprlock.conf"
+    say "    before_sleep_cmd = loginctl lock-session"
+    say "    after_sleep_cmd = hyprctl dispatch dpms on"
+    say "}"
+    if [ "$lock" != 0 ]; then
+      awk -v m="$lock" 'BEGIN { t = m * 60; d = t > 120 ? t - 60 : int(t / 2);
+        printf "listener {\n    timeout = %d\n    on-timeout = brightnessctl -s set 30%%\n    on-resume = brightnessctl -r\n}\n", d
+        printf "listener {\n    timeout = %d\n    on-timeout = loginctl lock-session\n}\n", t }'
+    fi
+    if [ "$off" != 0 ]; then
+      awk -v m="$off" 'BEGIN { printf "listener {\n    timeout = %d\n    on-timeout = hyprctl dispatch dpms off\n    on-resume = hyprctl dispatch dpms on\n}\n", m * 60 }'
+    fi
+  } > "$out.tmp" && mv "$out.tmp" "$out"
+}
+
+restart_idle() {
+  [ -f "$STATE/agent-mode" ] && return 0
+  have hypridle || return 0
+  pkill -u "$(id -u)" -x hypridle 2>/dev/null
+  (setsid hypridle -c "$CONF/hypridle.conf" >/dev/null 2>&1 &)
+}
+
+# apply [idle]: write the files; reload Hyprland when a session is running.
+apply() {
+  write_lua
+  if is_set power.lock_minutes || is_set power.screen_off_minutes || [ -f "$CONF/hypridle.conf" ]; then
+    write_idle
+    [ "${1:-}" = idle ] && restart_idle
+  fi
+  [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || return 0
+  have hyprctl || return 0
+  hyprctl reload >/dev/null 2>&1
+  err="$(hyprctl configerrors 2>/dev/null | grep -v '^$' | head -n 3)"
+  [ -z "$err" ] || { note "Hyprland reported a problem with a setting: $err"; return 1; }
+}
+
+change() { put "$1" "$2"; case "$1" in power.*) apply idle ;; *) apply ;; esac; }
+toggle() { if [ "$(get "$1")" = on ]; then change "$1" off; else change "$1" on; fi; }
+
+# ---------------------------------------------------------------- menus (fuzzel)
+
+# menu PROMPT: lines on stdin, the chosen line on stdout; fails when the menu is closed.
+menu() {
+  have fuzzel || die "the Settings menus need fuzzel; use: w3bs-de settings list | set KEY VALUE"
+  n="$(cat)"
+  lines="$(say "$n" | wc -l)"; [ "$lines" -gt 14 ] && lines=14
+  say "$n" | fuzzel --config="$D/fuzzel/fuzzel.ini" --dmenu --prompt "$1 › " --lines "$lines" --width 58 2>/dev/null
+}
+# ask PROMPT [--password]: one typed line.
+ask() {
+  fuzzel --config="$D/fuzzel/fuzzel.ini" --dmenu --prompt "$1 › " --lines 0 --width 58 ${2:+"$2"} </dev/null 2>/dev/null
+}
+onoff() { if [ "$(get "$1")" = on ]; then printf 'on'; else printf 'off'; fi; }
+# pick KEY PROMPT: choices "label<TAB>value" on stdin; sets KEY to the chosen value.
+pick() {
+  choices="$(cat)"
+  c="$(say "$choices" | cut -f1 | menu "$2")" || return 0
+  v="$(say "$choices" | awk -F "$TAB" -v c="$c" '$1 == c { print $2; exit }')"
+  [ -n "$v" ] && change "$1" "$v"
+}
+label_of() { # label_of VALUE: choices on stdin -> the label for VALUE, else the value
+  awk -F "$TAB" -v v="$1" '$2 == v { print $1; f = 1; exit } END { if (!f) print v }'
+}
+
+SPEEDS="Slowest${TAB}-0.8
+Slower${TAB}-0.4
+Normal${TAB}0
+Faster${TAB}0.4
+Fastest${TAB}0.8"
+SCROLLS="Slow${TAB}0.5
+Normal${TAB}1
+Fast${TAB}1.5
+Fastest${TAB}2.5"
+
+m_trackpad() {
+  while :; do
+    c="$(menu Trackpad <<EOF
+Tap to click: $(onoff touchpad.tap_to_click)
+Natural scrolling: $(onoff touchpad.natural_scroll)
+Two-finger click is a right click: $(onoff touchpad.clickfinger)
+Tap, then drag: $(onoff touchpad.tap_and_drag)
+Ignore the trackpad while typing: $(onoff touchpad.disable_while_typing)
+Scroll speed: $(say "$SCROLLS" | label_of "$(get touchpad.scroll_factor)")
+Pointer speed: $(say "$SPEEDS" | label_of "$(get pointer.speed)")
+‹ Back
+EOF
+)" || return 0
+    case "$c" in
+      "Tap to click"*) toggle touchpad.tap_to_click ;;
+      "Natural scrolling"*) toggle touchpad.natural_scroll ;;
+      "Two-finger click"*) toggle touchpad.clickfinger ;;
+      "Tap, then drag"*) toggle touchpad.tap_and_drag ;;
+      "Ignore the trackpad"*) toggle touchpad.disable_while_typing ;;
+      "Scroll speed"*) say "$SCROLLS" | pick touchpad.scroll_factor "Scroll speed" ;;
+      "Pointer speed"*) say "$SPEEDS" | pick pointer.speed "Pointer speed" ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+m_pointer() {
+  while :; do
+    c="$(menu "Mouse and pointer" <<EOF
+Pointer speed: $(say "$SPEEDS" | label_of "$(get pointer.speed)")
+Acceleration: $(get pointer.accel)
+Natural scrolling on a mouse: $(onoff pointer.natural_scroll)
+Left-handed buttons: $(onoff pointer.left_handed)
+‹ Back
+EOF
+)" || return 0
+    case "$c" in
+      "Pointer speed"*) say "$SPEEDS" | pick pointer.speed "Pointer speed" ;;
+      "Acceleration"*) if [ "$(get pointer.accel)" = flat ]; then change pointer.accel adaptive; else change pointer.accel flat; fi ;;
+      "Natural scrolling"*) toggle pointer.natural_scroll ;;
+      "Left-handed"*) toggle pointer.left_handed ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+LAYOUTS="English (US)${TAB}us
+English (UK)${TAB}gb
+German${TAB}de
+French${TAB}fr
+Spanish${TAB}es
+Spanish (Latin America)${TAB}latam
+Italian${TAB}it
+Portuguese${TAB}pt
+Portuguese (Brazil)${TAB}br
+Dutch${TAB}nl
+Swedish${TAB}se
+Norwegian${TAB}no
+Danish${TAB}dk
+Finnish${TAB}fi
+Polish${TAB}pl
+Czech${TAB}cz
+Swiss${TAB}ch
+Canadian${TAB}ca
+Turkish${TAB}tr
+Russian (with US)${TAB}us,ru
+Ukrainian (with US)${TAB}us,ua
+Japanese${TAB}jp
+Korean${TAB}kr"
+CAPS="Caps Lock${TAB}none
+Control${TAB}ctrl:nocaps
+Escape${TAB}caps:escape
+Swap with Escape${TAB}caps:swapescape"
+REPEATS="Slow${TAB}15
+Normal${TAB}25
+Fast${TAB}40
+Fastest${TAB}60"
+DELAYS="Short${TAB}250
+Normal${TAB}600
+Long${TAB}900"
+
+m_keyboard() {
+  while :; do
+    lay="$(get keyboard.layout)"; [ -n "$lay" ] || lay="$(hyprctl getoption input:kb_layout 2>/dev/null | sed -n 's/^str: //p')"
+    opt="$(get keyboard.options)"; [ -n "$opt" ] || opt=none
+    c="$(menu Keyboard <<EOF
+Layout: $(say "$LAYOUTS" | label_of "${lay:-us}")
+Caps Lock key is: $(say "$CAPS" | label_of "$opt")
+Key repeat: $(say "$REPEATS" | label_of "$(get keyboard.repeat_rate)")
+Delay before repeat: $(say "$DELAYS" | label_of "$(get keyboard.repeat_delay)")
+‹ Back
+EOF
+)" || return 0
+    case "$c" in
+      "Layout"*)
+        l="$( { say "$LAYOUTS" | cut -f1; say "Other (type an xkb name)"; } | menu Layout)" || continue
+        case "$l" in
+          Other*) v="$(ask "xkb layout, e.g. us,de")" && [ -n "$v" ] && change keyboard.layout "$v" ;;
+          *) change keyboard.layout "$(say "$LAYOUTS" | awk -F "$TAB" -v c="$l" '$1 == c { print $2 }')" ;;
+        esac
+        # Two layouts: Alt+Shift switches between them.
+        case "$(get keyboard.layout)" in *,*) case "$(get keyboard.options)" in *grp:*) ;; *) o="$(get keyboard.options)"; change keyboard.options "${o:+$o,}grp:alt_shift_toggle" ;; esac ;; esac ;;
+      "Caps Lock"*)
+        l="$(say "$CAPS" | cut -f1 | menu "Caps Lock key is")" || continue
+        v="$(say "$CAPS" | awk -F "$TAB" -v c="$l" '$1 == c { print $2 }')"
+        keep="$(get keyboard.options | tr ',' '\n' | grep -v -E '^(ctrl:nocaps|caps:.*|none)$' | paste -sd, -)"
+        [ "$v" = none ] && v=""
+        change keyboard.options "$(say "$keep${keep:+${v:+,}}$v")" ;;
+      "Key repeat"*) say "$REPEATS" | pick keyboard.repeat_rate "Key repeat" ;;
+      "Delay"*) say "$DELAYS" | pick keyboard.repeat_delay "Delay before repeat" ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+bright() { have brightnessctl || return 1; brightnessctl -m 2>/dev/null | cut -d, -f4; }
+
+m_display() {
+  while :; do
+    cur="$(hyprctl monitors 2>/dev/null | sed -n '2p' | tr -d '\t' | sed 's/ at .*//')"
+    b="$(bright)"
+    c="$(menu Display <<EOF
+Scale (text and window size): $(get display.scale)
+Resolution and refresh rate: $(get display.mode)${cur:+  (now $cur)}
+${b:+Brightness: $b}
+‹ Back
+EOF
+)" || return 0
+    case "$c" in
+      "Scale"*)
+        v="$(printf 'auto\n1\n1.25\n1.5\n1.6\n1.75\n2\n2.5\n3\n' | menu Scale)" && change display.scale "$v" ;;
+      "Resolution"*)
+        modes="$(hyprctl monitors 2>/dev/null | sed -n 's/^[[:space:]]*availableModes: //p' | head -n 1 | tr ' ' '\n' | sed 's/Hz$//; s/\.[0-9]*$//' | awk 'NF && !s[$0]++')"
+        v="$( { say preferred; say "$modes"; } | menu "Resolution")" && change display.mode "$v" ;;
+      "Brightness"*)
+        v="$(printf '100%%\n80%%\n60%%\n40%%\n25%%\n10%%\n' | menu Brightness)" && brightnessctl -q set "$v" 2>/dev/null ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+m_sound() {
+  if have pavucontrol; then (setsid pavucontrol >/dev/null 2>&1 &); return 0; fi
+  have wpctl || { note "No sound control is installed (pavucontrol or wpctl)."; return 0; }
+  while :; do
+    vol="$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null)"
+    c="$(printf 'Volume: %s\nLouder\nQuieter\nMute on or off\n‹ Back\n' "$vol" | menu Sound)" || return 0
+    case "$c" in
+      Louder) wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 10%+ ;;
+      Quieter) wpctl set-volume @DEFAULT_AUDIO_SINK@ 10%- ;;
+      Mute*) wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle ;;
+      Volume*) ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+# iwctl draws tables with colour codes: plain text, one network per line as "SSID<TAB>security".
+wifi_dev() { iwctl device list 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | awk '$2 ~ /^[0-9a-f:]+$/ && $NF == "station" { print $1; exit } $3 == "station" || $4 == "station" || $5 == "station" { print $1; exit }'; }
+wifi_now() { iwctl station "$1" show 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | sed -n 's/^[[:space:]]*Connected network[[:space:]]*//p' | sed 's/[[:space:]]*$//'; }
+wifi_list() {
+  iwctl station "$1" get-networks 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | sed '1,4d' \
+    | sed -n 's/^[[:space:]>]*\(.*[^[:space:]]\)[[:space:]]\{2,\}\(psk\|open\|8021x\|wep\)[[:space:]]\{1,\}[*]*[[:space:]]*$/\1\t\2/p'
+}
+
+m_wifi() {
+  have iwctl || { note "Wi-Fi needs iwd (iwctl), which is not installed."; return 0; }
+  dev="$(wifi_dev)"
+  [ -n "$dev" ] || { note "No Wi-Fi card was found."; return 0; }
+  while :; do
+    now="$(wifi_now "$dev")"
+    iwctl station "$dev" scan >/dev/null 2>&1
+    nets="$(wifi_list "$dev")"
+    c="$( { say "Connected to: ${now:-nothing}"; say "$nets" | awk -F "$TAB" 'NF { printf "%s   (%s)\n", $1, ($2 == "open" ? "open" : "password") }'; say "Look again"; [ -n "$now" ] && say "Disconnect"; say "‹ Back"; } | menu "Wi-Fi")" || return 0
+    case "$c" in
+      "Connected to"*|"Look again") sleep 2 ;;
+      Disconnect) iwctl station "$dev" disconnect >/dev/null 2>&1 ;;
+      "‹ Back") return 0 ;;
+      *)
+        ssid="$(say "$c" | sed 's/   (\(open\|password\))$//')"
+        sec="$(say "$nets" | awk -F "$TAB" -v s="$ssid" '$1 == s { print $2; exit }')"
+        [ -n "$sec" ] || continue
+        if [ "$sec" = open ] || [ -f "/var/lib/iwd/$ssid.psk" ] || iwctl known-networks list 2>/dev/null | grep -qF "  $ssid  "; then
+          out="$(iwctl station "$dev" connect "$ssid" 2>&1)"
+        else
+          pw="$(ask "Password for $ssid" --password)" || continue
+          [ -n "$pw" ] || continue
+          out="$(iwctl --passphrase "$pw" station "$dev" connect "$ssid" 2>&1)"
+        fi
+        if [ -z "$out" ]; then note "Wi-Fi: connected to $ssid"; else note "Wi-Fi: could not connect to $ssid. $(say "$out" | sed 's/\x1b\[[0-9;]*m//g' | head -n 1)"; fi ;;
+    esac
+  done
+}
+
+m_appearance() {
+  while :; do
+    wp="default"; [ -f "$CONF/wallpaper" ] && wp="$(basename "$(cat "$CONF/wallpaper")")"
+    c="$(menu Appearance <<EOF
+Wallpaper: $wp
+Window animations: $(onoff appearance.animations)
+Rounded corners: $(get appearance.rounding) px
+Gap around windows: $(get appearance.gaps) px
+‹ Back
+EOF
+)" || return 0
+    case "$c" in
+      "Wallpaper"*)
+        pics="$( { ls "$SHARE"/wallpaper/* 2>/dev/null; find "${XDG_PICTURES_DIR:-$HOME/Pictures}" -maxdepth 2 -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \) 2>/dev/null | head -n 200; } )"
+        f="$( { say "Default"; say "$pics"; } | menu Wallpaper)" || continue
+        case "$f" in Default) w3bs-de wallpaper >/dev/null ;; *) [ -f "$f" ] && w3bs-de wallpaper "$f" >/dev/null ;; esac ;;
+      "Window animations"*) toggle appearance.animations ;;
+      "Rounded corners"*) v="$(printf '0\n4\n6\n10\n16\n' | menu "Corner radius, px")" && change appearance.rounding "$v" ;;
+      "Gap"*) v="$(printf '0\n4\n8\n12\n20\n' | menu "Gap, px")" && change appearance.gaps "$v" ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+mins() { case "$1" in 0) printf 'never' ;; *) printf '%s min' "$1" ;; esac; }
+confirm() { [ "$(printf 'No, go back\nYes, %s\n' "$1" | menu "Sure?")" = "Yes, $1" ]; }
+
+m_power() {
+  while :; do
+    c="$(menu "Power and lock" <<EOF
+Lock after: $(mins "$(get power.lock_minutes)")
+Screen off after: $(mins "$(get power.screen_off_minutes)")
+Lock now
+Sleep
+Log out
+Restart
+Shut down
+‹ Back
+EOF
+)" || return 0
+    case "$c" in
+      "Lock after"*) v="$(printf '2\n5\n10\n15\n30\n60\n0 (never)\n' | menu "Lock after, minutes")" && change power.lock_minutes "${v%% *}" ;;
+      "Screen off"*) v="$(printf '5\n10\n15\n30\n60\n0 (never)\n' | menu "Screen off after, minutes")" && change power.screen_off_minutes "${v%% *}" ;;
+      "Lock now") (setsid hyprlock --config "$D/hypr/hyprlock.conf" >/dev/null 2>&1 &); return 0 ;;
+      Sleep) systemctl suspend; return 0 ;;
+      "Log out") confirm "log out" && exec w3bs-de logout ;;
+      Restart) confirm "restart" && systemctl reboot ;;
+      "Shut down") confirm "shut down" && systemctl poweroff ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+m_time() {
+  have timedatectl || { note "Date and time settings need systemd (timedatectl)."; return 0; }
+  while :; do
+    tz="$(timedatectl show -p Timezone --value 2>/dev/null)"
+    ntp="$(timedatectl show -p NTP --value 2>/dev/null)"
+    c="$(printf 'Now: %s\nTime zone: %s\nSet the time from the internet: %s\n‹ Back\n' "$(date '+%a %d %b %Y, %H:%M')" "$tz" "$ntp" | menu "Date and time")" || return 0
+    case "$c" in
+      "Time zone"*) z="$(timedatectl list-timezones 2>/dev/null | menu "Time zone")" && { timedatectl set-timezone "$z" 2>/dev/null || note "The time zone was not changed (permission was not given)."; } ;;
+      "Set the time"*) if [ "$ntp" = yes ]; then timedatectl set-ntp false 2>/dev/null; else timedatectl set-ntp true 2>/dev/null; fi ;;
+      Now*) ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+about() {
+  os="$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"')"
+  wos="$(sed -n 's/^VERSION=//p' /etc/w3bs-os-release 2>/dev/null | tr -d '"')"
+  say "W3BS DE: $(w3bs-de version 2>/dev/null | sed 's/^w3bs-de //')"
+  [ -n "$wos" ] && say "W3BS OS: $wos"
+  say "System: ${os:-Linux}"
+  say "Hyprland: $(XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}" Hyprland --version 2>/dev/null | sed -n 's/^Hyprland \([0-9][0-9.]*\).*/\1/p' | head -n 1)"
+  say "Kernel: $(uname -r)"
+  say "Computer: $(cat /sys/class/dmi/id/product_name 2>/dev/null)"
+  say "Processor: $(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -n 1)"
+  say "Memory: $(awk '/^MemTotal/ { printf "%.0f GB", $2 / 1048576 }' /proc/meminfo)"
+  for c in /sys/class/drm/card[0-9]; do
+    [ -e "$c/device/driver" ] && say "Graphics: $(basename "$(readlink -f "$c/device/driver")") ($(basename "$c"))"
+  done
+  say "Disk: $(df -h / 2>/dev/null | awk 'NR == 2 { print $4 " free of " $2 }')"
+}
+
+m_about() { { about; say "‹ Back"; } | menu "About this computer" >/dev/null; return 0; }
+
+m_main() {
+  while :; do
+    c="$(menu Settings <<EOF
+Trackpad
+Mouse and pointer
+Keyboard
+Display
+Sound
+Wi-Fi
+Appearance
+Power and lock
+Date and time
+About this computer
+EOF
+)" || return 0
+    case "$c" in
+      Trackpad) m_trackpad ;;
+      "Mouse and pointer") m_pointer ;;
+      Keyboard) m_keyboard ;;
+      Display) m_display ;;
+      Sound) m_sound ;;
+      Wi-Fi) m_wifi ;;
+      Appearance) m_appearance ;;
+      "Power and lock") m_power ;;
+      "Date and time") m_time ;;
+      "About this computer") m_about ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+# ---------------------------------------------------------------- commands
+
+case "${1:-menu}" in
+  menu) m_main ;;
+  trackpad) m_trackpad ;;
+  pointer|mouse) m_pointer ;;
+  keyboard) m_keyboard ;;
+  display) m_display ;;
+  sound) m_sound ;;
+  wifi) m_wifi ;;
+  appearance) m_appearance ;;
+  power) m_power ;;
+  time) m_time ;;
+  about) about ;;
+  list) say "$KEYS" | cut -f1 | while read -r k; do say "$k=$(get "$k")"; done ;;
+  get) [ $# -ge 2 ] || die "usage: w3bs-de settings get KEY"; known "$2" || die "unknown setting: $2 (w3bs-de settings list)"; get "$2" ;;
+  set) [ $# -ge 3 ] || die "usage: w3bs-de settings set KEY VALUE"; change "$2" "$3" && say "$2=$(get "$2")" ;;
+  unset) [ $# -ge 2 ] || die "usage: w3bs-de settings unset KEY"; known "$2" || die "unknown setting: $2"; drop "$2"; apply idle; say "$2=$(get "$2")" ;;
+  apply) apply idle ;;
+  help|--help|-h) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) die "unknown command: $1 (w3bs-de settings help)" ;;
+esac

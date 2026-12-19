@@ -118,6 +118,7 @@ bind("SUPER + RETURN", "Terminal", w3bs.terminal)
 bind("SUPER + SPACE", "Launcher", w3bs.launcher)
 bind("SUPER + B", "Browser", w3bs.browser)
 bind("SUPER + N", "Notifications", "swaync-client -t -sw")
+bind("SUPER + I", "Settings", "w3bs-de settings")
 bind("SUPER + W", "Close window", hl.dsp.window.close())
 bind("SUPER + Q", "Close window", hl.dsp.window.close())
 bind("SUPER + T", "Float / tile", hl.dsp.window.float({ action = "toggle" }))
@@ -154,6 +155,23 @@ bind("XF86AudioLowerVolume", "Volume down", "wpctl set-volume @DEFAULT_AUDIO_SIN
 bind("XF86AudioMute", "Mute", "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle", { locked = true })
 bind("XF86MonBrightnessUp", "Brightness up", "brightnessctl -e4 -n2 set 5%+", { repeating = true, locked = true })
 bind("XF86MonBrightnessDown", "Brightness down", "brightnessctl -e4 -n2 set 5%-", { repeating = true, locked = true })
+
+-- ---------------------------------------------------------------- settings
+
+-- What Settings (SUPER + I, `w3bs-de settings`) wrote: trackpad, pointer, keyboard, display,
+-- appearance. Loaded here, before your user.lua, so user.lua still wins. A broken file must
+-- not take the desktop down with it.
+do
+  local conf = (os.getenv("XDG_CONFIG_HOME") or ((os.getenv("HOME") or "") .. "/.config")) .. "/w3bs-de/hypr/settings.lua"
+  local f = io.open(conf, "r")
+  if f then
+    f:close()
+    local ok, err = pcall(dofile, conf)
+    if not ok then
+      print("w3bs-de: ignoring " .. conf .. ": " .. tostring(err))
+    end
+  end
+end
 
 -- ---------------------------------------------------------------- session
 

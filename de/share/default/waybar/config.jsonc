@@ -10,8 +10,9 @@
 
   "custom/w3bs": {
     "format": "w3bs<span color='#d95231'>.</span>",
-    "tooltip-format": "Launcher (SUPER + SPACE)",
-    "on-click": "w3bs-de launcher"
+    "tooltip-format": "Launcher (SUPER + SPACE). Right click: Settings (SUPER + I)",
+    "on-click": "w3bs-de launcher",
+    "on-click-right": "w3bs-de settings"
   },
   "hyprland/workspaces": {
     "format": "{name}",

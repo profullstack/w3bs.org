@@ -4,6 +4,7 @@
 #   w3bs-de session            start the desktop (what the login screen runs)
 #   w3bs-de doctor             check what the desktop and its agent layer need
 #   w3bs-de agent-mode on|off  keep the screen unlocked while agents work unattended
+#   w3bs-de settings           system settings: trackpad, keyboard, display, Wi-Fi ... (SUPER + I)
 #   w3bs-de wallpaper [FILE]   set (or reset) the wallpaper
 #   w3bs-de screenshot region|screen
 #   w3bs-de update             fetch the latest defaults (your settings are kept)
@@ -97,13 +98,24 @@ fix_foot() {
   foot --check-config --config="$f" >/dev/null 2>&1 || sed -i 's/^\[colors-dark\]$/[colors]/' "$f"
 }
 
+# The idle file: the one Settings wrote (lock and screen-off times), else the default.
+idle_conf() { if [ -f "$CONF/hypridle.conf" ]; then printf '%s' "$CONF/hypridle.conf"; else printf '%s' "$D/hypr/hypridle.conf"; fi; }
+
+# Settings in the launcher (SUPER + SPACE, type "settings").
+settings_entry() {
+  a="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+  [ -f "$a/w3bs-settings.desktop" ] && return 0
+  mkdir -p "$a" && printf '[Desktop Entry]\nType=Application\nName=Settings\nGenericName=System Settings\nComment=Trackpad, keyboard, display, sound, Wi-Fi, appearance, power\nExec=w3bs-de settings\nIcon=preferences-system\nCategories=Settings;\nKeywords=settings;preferences;trackpad;touchpad;mouse;keyboard;display;wifi;sound;power;\n' > "$a/w3bs-settings.desktop"
+}
+
 cmd_autostart() {
   ensure_user_config
   fix_foot
+  settings_entry
   have swaybg && spawn swaybg -m fill -i "$(wallpaper_file)"
   have waybar && spawn waybar -c "$D/waybar/config.jsonc" -s "$D/waybar/style.css"
   have swaync && spawn swaync -c "$D/swaync/config.json" -s "$D/swaync/style.css"
-  [ -f "$STATE/agent-mode" ] || { have hypridle && spawn hypridle -c "$D/hypr/hypridle.conf"; }
+  [ -f "$STATE/agent-mode" ] || { have hypridle && spawn hypridle -c "$(idle_conf)"; }
   polkit_agent
   # The agent broker (Disabled until you enable it) must see this session's environment to
   # find Hyprland, so restart it now that the environment is imported.
@@ -166,7 +178,7 @@ cmd_agent_mode() {
       say "Agent mode ON: the screen will not lock or blank on idle, so unattended agents are not paused."
       say "Only use it on a machine you trust where you are; 'w3bs-de agent-mode off' restores locking." ;;
     off)
-      rm -f "$STATE/agent-mode"; have hypridle && spawn hypridle -c "$D/hypr/hypridle.conf"
+      rm -f "$STATE/agent-mode"; have hypridle && spawn hypridle -c "$(idle_conf)"
       say "Agent mode off: idle dims, locks after 10 minutes and blanks after 15." ;;
     status) if [ -f "$STATE/agent-mode" ]; then say on; else say off; fi ;;
     *) die "usage: w3bs-de agent-mode on|off|status" ;;
@@ -235,11 +247,13 @@ case "${1:-help}" in
   agents-status) cmd_agents_status ;;
   agent-mode) shift; cmd_agent_mode "$@" ;;
   wallpaper) shift; cmd_wallpaper "$@" ;;
+  settings) shift; settings_entry; [ -f "$SHARE/bin/w3bs-de-settings" ] || die "the settings tool is missing; run: w3bs-de update"
+            exec sh "$SHARE/bin/w3bs-de-settings" "$@" ;;
   screenshot) shift; cmd_screenshot "$@" ;;
   logout) cmd_logout ;;
   doctor) cmd_doctor ;;
   update) shift; curl -fsSL https://w3bs.org/de/install.sh | sh -s -- --no-packages "$@" ;;
   version|--version|-V) say "w3bs-de $VERSION" ;;
-  help|--help|-h) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
+  help|--help|-h) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command: $1 (w3bs-de help)" ;;
 esac

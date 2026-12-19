@@ -186,7 +186,10 @@ hw_firmware_packages() {
 		case "$(cat "$d/vendor" 2>/dev/null)" in
 			0x1002) echo firmware-amd-graphics ;;
 			0x8086) echo firmware-intel-graphics ;;
-			0x10de) echo firmware-nvidia-graphics; echo firmware-misc-nonfree ;;
+			# linux-headers-amd64 too: NVIDIA's own driver (cuda-drivers, what a c0mpute node installs)
+			# is built by DKMS for one kernel. Without headers that follow the kernel, the first
+			# kernel update leaves the GPU with no driver and models run on the CPU.
+			0x10de) echo firmware-nvidia-graphics; echo firmware-misc-nonfree; echo linux-headers-amd64 ;;
 		esac
 	done | sort -u
 	grep -qs '^flags.* hypervisor' "${W3BS_CPUINFO:-/proc/cpuinfo}" && return 0
