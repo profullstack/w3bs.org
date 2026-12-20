@@ -873,7 +873,7 @@
       "vendor": "Anomaly (formerly SST)",
       "license": "MIT",
       "agentic": true,
-      "latest_version": "2.6.4"
+      "latest_version": "2.6.5"
     },
     {
       "id": "block.xyz/goose",
@@ -944,7 +944,7 @@
       "vendor": "Alibaba Qwen",
       "license": "Apache-2.0",
       "agentic": true,
-      "latest_version": "0.30.6"
+      "latest_version": "0.30.8"
     },
     {
       "id": "kiro.dev/kiro-cli",
@@ -1188,7 +1188,7 @@
       "vendor": "Ollama",
       "license": "MIT",
       "agentic": false,
-      "latest_version": "0.40.24"
+      "latest_version": "0.40.25"
     },
     {
       "id": "github.com/fabric",
@@ -2100,7 +2100,7 @@
       "vendor": "Hanzo AI",
       "license": "Apache-2.0",
       "agentic": true,
-      "latest_version": "8.5.1532"
+      "latest_version": "8.5.1536"
     },
     {
       "id": "github.com/tuxcleaner",
