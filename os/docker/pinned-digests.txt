@@ -1,0 +1,4 @@
+# Image digests other projects pin (one per line). The os-images mirror never prunes
+# these, so a pinned `docker pull w3bs.org/os@sha256:...` keeps working after a rebuild.
+# c0mpute rent-a-W3BS-box (node/crates/c0mpute-core/src/rent.rs W3BS_IMAGE): the shell image.
+sha256:ffde4ae598bb2555d45bc0faf6c75cc08fa7c947966b4741a23a19e7179ac616

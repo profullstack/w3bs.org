@@ -163,6 +163,9 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@v4   # os/docker/pinned-digests.txt
+        with:
+          sparse-checkout: os/docker
       - uses: imjasonh/setup-crane@v0.4
       - name: Log in to GHCR
         run: echo "${{ secrets.GITHUB_TOKEN }}" | crane auth login ghcr.io -u "${{ github.actor }}" --password-stdin
@@ -190,7 +193,9 @@ jobs:
             done
           }
           { for tag in server desktop shell; do walk "$(crane digest "$IMAGE:$tag")"; done
-            for d in $(jq -r '.[]' tags.json); do walk "$d" || true; done; } | sed 's/:/-/' | sort -u > keep.txt
+            for d in $(jq -r '.[]' tags.json); do walk "$d" || true; done
+            # Digests other projects pin (c0mpute's rent-a-W3BS-box): never pruned.
+            for d in $(grep -E '^sha256:[0-9a-f]{64}$' os/docker/pinned-digests.txt 2>/dev/null); do walk "$d" || true; done; } | sed 's/:/-/' | sort -u > keep.txt
           [ "$(wc -l < keep.txt)" -gt 10 ] || { echo "refusing to prune: keep list looks wrong"; exit 1; }
           pruned=0
           for name in $(grep '^sha256-' have.txt | sort -u); do
