@@ -797,7 +797,7 @@
       "vendor": "Anthropic",
       "license": "proprietary",
       "agentic": true,
-      "latest_version": "2.1.357"
+      "latest_version": "2.1.358"
     },
     {
       "id": "openai.com/codex",
@@ -1056,7 +1056,7 @@
       "vendor": "Mistral AI",
       "license": "Apache-2.0",
       "agentic": true,
-      "latest_version": "3.2.8"
+      "latest_version": "3.2.9"
     },
     {
       "id": "openhands.dev/openhands-cli",
@@ -1093,7 +1093,7 @@
       "vendor": "gptme (Erik Bjareholt)",
       "license": "MIT",
       "agentic": true,
-      "latest_version": "0.39.0"
+      "latest_version": "0.40.0"
     },
     {
       "id": "kilo.ai/kilo",
@@ -1113,7 +1113,7 @@
       "vendor": "Kilo Code",
       "license": "MIT",
       "agentic": true,
-      "latest_version": "7.11.2"
+      "latest_version": "7.11.3"
     },
     {
       "id": "jetbrains.com/junie",
@@ -1207,7 +1207,7 @@
       "vendor": "Daniel Miessler",
       "license": "MIT",
       "agentic": false,
-      "latest_version": "1.4.625"
+      "latest_version": "1.4.626"
     },
     {
       "id": "w3bs.org/agentic-desktop-layer",
