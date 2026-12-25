@@ -15,7 +15,7 @@ local d = share .. "/default"
 w3bs = w3bs or {}
 w3bs.share = share
 w3bs.terminal = os.getenv("W3BS_DE_TERMINAL") or "w3bs-de terminal"
-w3bs.launcher = "fuzzel --config=" .. d .. "/fuzzel/fuzzel.ini"
+w3bs.launcher = "w3bs-de launcher"
 w3bs.browser = os.getenv("W3BS_DE_BROWSER") or "xdg-open https://w3bs.org"
 
 -- Palette (w3bs.org tokens): ink, paper, orange, sage, muted.
@@ -81,6 +81,9 @@ hl.config({
     background_color = w3bs.colors.ink,
     focus_on_activate = true,
     allow_session_lock_restore = true,
+    -- A dark screen always wakes, also when the idle timer is not running.
+    key_press_enables_dpms = true,
+    mouse_move_enables_dpms = true,
   },
   ecosystem = {
     no_update_news = true,

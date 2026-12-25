@@ -42,17 +42,25 @@
   "network": {
     "format-wifi": "{essid}",
     "format-ethernet": "wired",
+    "format-linked": "connecting",
     "format-disconnected": "offline",
-    "tooltip-format": "{ifname} {ipaddr}"
+    "tooltip-format": "{ifname} {ipaddr}. Click: Wi-Fi networks",
+    "tooltip-format-disconnected": "Not connected. Click: Wi-Fi networks",
+    "on-click": "w3bs-de settings wifi",
+    "on-click-right": "w3bs-de settings wifi"
   },
   "battery": {
     "format": "bat {capacity}%",
     "format-charging": "chg {capacity}%",
-    "states": { "warning": 20, "critical": 10 }
+    "states": { "warning": 20, "critical": 10 },
+    "on-click": "w3bs-de settings power",
+    "on-click-right": "w3bs-de settings power"
   },
   "clock": {
     "format": "{:%a %d %b  %H:%M}",
-    "tooltip-format": "{:%Y-%m-%d}"
+    "tooltip-format": "{:%Y-%m-%d}",
+    "on-click": "w3bs-de settings time",
+    "on-click-right": "w3bs-de settings time"
   },
   "custom/notifications": {
     "exec": "swaync-client -swb",

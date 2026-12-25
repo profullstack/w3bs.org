@@ -198,6 +198,9 @@ if [ "$AGENTS" = 1 ]; then
   fi
 fi
 
+# A desktop that is running picks the new version up now.
+"$SHARE/bin/w3bs-de" reload </dev/null || say "log out and in again to use the new version"
+
 cat <<EOF
 
 W3BS DE is installed.
