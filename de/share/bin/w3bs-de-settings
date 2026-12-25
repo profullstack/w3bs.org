@@ -22,8 +22,12 @@ FILE="$CONF/settings"
 TAB="$(printf '\t')"
 
 say() { printf '%s\n' "$*"; }
-die() { printf 'w3bs-de settings: %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
+die() {
+  printf 'w3bs-de settings: %s\n' "$*" >&2
+  [ -t 2 ] || [ -z "${WAYLAND_DISPLAY:-}" ] || ! have notify-send || notify-send -a w3bs-de "Settings" "$*" 2>/dev/null
+  exit 1
+}
 note() { if have notify-send; then notify-send -a w3bs-de "Settings" "$*" 2>/dev/null; else say "$*"; fi; }
 
 # ---------------------------------------------------------------- the settings
@@ -137,7 +141,7 @@ write_idle() {
     say "general {"
     say "    lock_cmd = pidof hyprlock || hyprlock --config $D/hypr/hyprlock.conf"
     say "    before_sleep_cmd = loginctl lock-session"
-    say "    after_sleep_cmd = hyprctl dispatch dpms on"
+    say "    after_sleep_cmd = $SHARE/bin/w3bs-de screen on"
     say "}"
     if [ "$lock" != 0 ]; then
       awk -v m="$lock" 'BEGIN { t = m * 60; d = t > 120 ? t - 60 : int(t / 2);
@@ -145,7 +149,7 @@ write_idle() {
         printf "listener {\n    timeout = %d\n    on-timeout = loginctl lock-session\n}\n", t }'
     fi
     if [ "$off" != 0 ]; then
-      awk -v m="$off" 'BEGIN { printf "listener {\n    timeout = %d\n    on-timeout = hyprctl dispatch dpms off\n    on-resume = hyprctl dispatch dpms on\n}\n", m * 60 }'
+      awk -v m="$off" -v de="$SHARE/bin/w3bs-de" 'BEGIN { printf "listener {\n    timeout = %d\n    on-timeout = %s screen off\n    on-resume = %s screen on\n}\n", m * 60, de, de }'
     fi
   } > "$out.tmp" && mv "$out.tmp" "$out"
 }
@@ -176,17 +180,31 @@ toggle() { if [ "$(get "$1")" = on ]; then change "$1" off; else change "$1" on;
 
 # ---------------------------------------------------------------- menus (fuzzel)
 
+# fz ARGS: run fuzzel on stdin. Closing the menu is quiet; a menu that cannot open says why (from a
+# click there is no terminal, and it would look like nothing happened).
+fz() {
+  t="$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/w3bs-de.XXXXXX")" || return 1
+  cat > "$t/in"
+  i=0
+  while :; do
+    fuzzel --config="$D/fuzzel/fuzzel.ini" --dmenu "$@" < "$t/in" 2> "$t/err"; rc=$?
+    # The menu before this one can hold fuzzel's lock for a moment longer.
+    [ $rc = 1 ] && [ $i -lt 30 ] && grep -q "already running" "$t/err" || break
+    i=$((i + 1)); sleep 0.1
+  done
+  [ $rc = 1 ] && note "The menu could not open. $(grep -v '^ *warn' "$t/err" | tail -n 1 | cut -c1-200)" >&2
+  rm -rf "$t"
+  return $rc
+}
 # menu PROMPT: lines on stdin, the chosen line on stdout; fails when the menu is closed.
 menu() {
   have fuzzel || die "the Settings menus need fuzzel; use: w3bs-de settings list | set KEY VALUE"
   n="$(cat)"
   lines="$(say "$n" | wc -l)"; [ "$lines" -gt 14 ] && lines=14
-  say "$n" | fuzzel --config="$D/fuzzel/fuzzel.ini" --dmenu --prompt "$1 › " --lines "$lines" --width 58 2>/dev/null
+  say "$n" | fz --prompt "$1 › " --lines "$lines" --width 58
 }
 # ask PROMPT [--password]: one typed line.
-ask() {
-  fuzzel --config="$D/fuzzel/fuzzel.ini" --dmenu --prompt "$1 › " --lines 0 --width 58 ${2:+"$2"} </dev/null 2>/dev/null
-}
+ask() { fz --prompt "$1 › " --lines 0 --width 58 ${2:+"$2"} </dev/null; }
 onoff() { if [ "$(get "$1")" = on ]; then printf 'on'; else printf 'off'; fi; }
 # pick KEY PROMPT: choices "label<TAB>value" on stdin; sets KEY to the chosen value.
 pick() {
@@ -374,31 +392,54 @@ wifi_list() {
     | sed -n 's/^[[:space:]>]*\(.*[^[:space:]]\)[[:space:]]\{2,\}\(psk\|open\|8021x\|wep\)[[:space:]]\{1,\}[*]*[[:space:]]*$/\1\t\2/p'
 }
 
+wifi_known() { iwctl known-networks list 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | grep -qF "  $1  "; }
+# wifi_join DEV SSID [PASSWORD]: prints the reason and fails when it did not connect.
+wifi_join() {
+  out="$(timeout 45 iwctl ${3:+--passphrase "$3"} station "$1" connect "$2" </dev/null 2>&1)"; rc=$?
+  [ $rc = 0 ] && [ -z "$out" ] && return 0
+  [ "$(wifi_now "$1")" = "$2" ] && return 0
+  [ $rc = 124 ] && out="The network did not answer."
+  say "$out" | sed 's/\x1b\[[0-9;]*m//g' | grep -v '^[[:space:]]*$' | head -n 1
+  return 1
+}
+
 m_wifi() {
   have iwctl || { note "Wi-Fi needs iwd (iwctl), which is not installed."; return 0; }
   dev="$(wifi_dev)"
-  [ -n "$dev" ] || { note "No Wi-Fi card was found."; return 0; }
+  [ -n "$dev" ] || { note "No Wi-Fi card was found, or this user may not change Wi-Fi (group netdev)."; return 0; }
   while :; do
     now="$(wifi_now "$dev")"
     iwctl station "$dev" scan >/dev/null 2>&1
     nets="$(wifi_list "$dev")"
-    c="$( { say "Connected to: ${now:-nothing}"; say "$nets" | awk -F "$TAB" 'NF { printf "%s   (%s)\n", $1, ($2 == "open" ? "open" : "password") }'; say "Look again"; [ -n "$now" ] && say "Disconnect"; say "‹ Back"; } | menu "Wi-Fi")" || return 0
+    # After a start or a disconnect the list is empty until the scan is done.
+    i=0; while [ -z "$nets" ] && [ $i -lt 8 ]; do sleep 0.5; i=$((i + 1)); nets="$(wifi_list "$dev")"; done
+    c="$( { say "Connected to: ${now:-nothing}"; say "$nets" | awk -F "$TAB" 'NF { printf "%s   (%s)\n", $1, ($2 == "open" ? "open" : "password") }'; say "Look again"; [ -n "$now" ] && { say "Disconnect"; say "Forget $now"; }; say "‹ Back"; } | menu "Wi-Fi")" || return 0
     case "$c" in
-      "Connected to"*|"Look again") sleep 2 ;;
+      "Connected to: "*|"Look again") sleep 2 ;;
       Disconnect) iwctl station "$dev" disconnect >/dev/null 2>&1 ;;
+      "Forget $now") confirm "forget $now" && iwctl known-networks "$now" forget >/dev/null 2>&1 ;;
       "‹ Back") return 0 ;;
       *)
         ssid="$(say "$c" | sed 's/   (\(open\|password\))$//')"
         sec="$(say "$nets" | awk -F "$TAB" -v s="$ssid" '$1 == s { print $2; exit }')"
         [ -n "$sec" ] || continue
-        if [ "$sec" = open ] || [ -f "/var/lib/iwd/$ssid.psk" ] || iwctl known-networks list 2>/dev/null | grep -qF "  $ssid  "; then
-          out="$(iwctl station "$dev" connect "$ssid" 2>&1)"
-        else
-          pw="$(ask "Password for $ssid" --password)" || continue
-          [ -n "$pw" ] || continue
-          out="$(iwctl --passphrase "$pw" station "$dev" connect "$ssid" 2>&1)"
+        [ "$ssid" = "$now" ] && { note "Wi-Fi: already connected to $ssid"; continue; }
+        case "$sec" in 8021x|wep) note "Wi-Fi: $ssid is a $sec network; only open and password (WPA) networks can be joined here."; continue ;; esac
+        why=""
+        if [ "$sec" = open ] || wifi_known "$ssid"; then
+          note "Wi-Fi: connecting to $ssid ..."
+          why="$(wifi_join "$dev" "$ssid")" && { note "Wi-Fi: connected to $ssid"; return 0; }
         fi
-        if [ -z "$out" ]; then note "Wi-Fi: connected to $ssid"; else note "Wi-Fi: could not connect to $ssid. $(say "$out" | sed 's/\x1b\[[0-9;]*m//g' | head -n 1)"; fi ;;
+        if [ "$sec" = psk ]; then
+          # No saved password, or the saved one no longer works: ask for it.
+          pw="$(ask "Password for $ssid" --password)" || continue
+          [ "${#pw}" -ge 8 ] && [ "${#pw}" -le 63 ] || { note "Wi-Fi: a password is 8 to 63 characters."; continue; }
+          wifi_known "$ssid" && iwctl known-networks "$ssid" forget >/dev/null 2>&1
+          note "Wi-Fi: connecting to $ssid ..."
+          why="$(wifi_join "$dev" "$ssid" "$pw")" && { note "Wi-Fi: connected to $ssid"; return 0; }
+          why="$why Check the password."
+        fi
+        note "Wi-Fi: could not connect to $ssid. $why" ;;
     esac
   done
 }

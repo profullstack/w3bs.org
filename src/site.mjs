@@ -588,6 +588,7 @@ w3bs-de settings           system settings (SUPER + I); also: settings list | se
 w3bs-de wallpaper [FILE]   set (or reset) the wallpaper
 w3bs-de screenshot region|screen
 w3bs-de update             fetch the latest defaults (your settings are kept)
+w3bs-de reload             restart the bar and idle timer in the running desktop
 
 Install options: --yes, --no-packages, --no-agents, --no-session`)}</pre></figure>${cliShot}<details class="inspector-panel"><summary>Uninstall</summary><pre class="instructions">${e(`rm -rf ~/.local/share/w3bs-de ~/.local/bin/w3bs-de
 rm -rf ~/.config/w3bs-de                      # your settings

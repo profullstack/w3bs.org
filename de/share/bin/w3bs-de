@@ -8,6 +8,8 @@
 #   w3bs-de wallpaper [FILE]   set (or reset) the wallpaper
 #   w3bs-de screenshot region|screen
 #   w3bs-de update             fetch the latest defaults (your settings are kept)
+#   w3bs-de reload             restart the bar and the idle timer in the running desktop
+#   w3bs-de screen on|off      turn the display on or off
 #   w3bs-de version
 #
 # Inside the session: autostart, tray, launcher, terminal (hqterm, else foot), agents-status
@@ -22,11 +24,44 @@ D="$SHARE/default"
 export W3BS_DE_SHARE="$SHARE"
 
 say() { printf '%s\n' "$*"; }
-die() { printf 'w3bs-de: %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
+# Started from a click there is no terminal to read: show the reason as a notification too.
+die() {
+  printf 'w3bs-de: %s\n' "$*" >&2
+  [ -t 2 ] || [ -z "${WAYLAND_DISPLAY:-}" ] || ! have notify-send || notify-send -a w3bs-de "W3BS DE" "$*" 2>/dev/null
+  exit 1
+}
+
+# A login that skips the locale (greetd's automatic login has no pam_env locale) runs in "C":
+# fuzzel then refuses any prompt with a non-ASCII character and exits without a window. Use
+# the system's UTF-8 locale, else C.UTF-8.
+utf8_locale() {
+  case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in *[Uu][Tt][Ff]8*|*[Uu][Tt][Ff]-8*) return 0 ;; esac
+  l="$(sed -n 's/^LANG=//p' /etc/default/locale /etc/locale.conf 2>/dev/null | tr -d "\"'" | head -n 1)"
+  [ -n "$l" ] && [ "$(LC_ALL="$l" locale charmap 2>/dev/null)" = UTF-8 ] || l=C.UTF-8
+  unset LC_ALL LC_CTYPE
+  export LANG="$l"
+}
+utf8_locale
+
+# fuzzel allows one window at a time and a second one just fails, so a click with a menu already
+# open did nothing. The newest click wins: close the open menu, then become the open one ($$
+# survives the exec that follows).
+MENU_PID="${XDG_RUNTIME_DIR:-/tmp}/w3bs-de-menu.$(id -u).pid"
+take_menu() {
+  p="$(cat "$MENU_PID" 2>/dev/null)"
+  case "$p" in
+    ''|*[!0-9]*|"$$") ;;
+    *) case "$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)" in *w3bs-de-settings*|*fuzzel*) kill "$p" 2>/dev/null ;; esac ;;
+  esac
+  pkill -u "$(id -u)" -x fuzzel 2>/dev/null
+  i=0
+  while running fuzzel && [ $i -lt 20 ]; do sleep 0.05; i=$((i + 1)); done
+  printf '%s\n' "$$" > "$MENU_PID" 2>/dev/null
+}
 running() { pgrep -u "$(id -u)" -x "$1" >/dev/null 2>&1; }
 # Start a session helper once, detached from this shell.
-spawn() { running "$1" || (setsid "$@" >/dev/null 2>&1 &); }
+spawn() { running "$1" || (setsid "$@" </dev/null >/dev/null 2>&1 &); }
 
 # 0.55 moved Hyprland's config to Lua; older releases read hyprlang.
 # Hyprland 0.56 aborts even on --version without XDG_RUNTIME_DIR (an ssh or su shell).
@@ -204,6 +239,49 @@ cmd_screenshot() {
   esac
 }
 
+# Hyprland 0.55+ reads a dispatch as Lua; older releases take the plain words. Both report a bad
+# one on stdout only.
+cmd_screen() {
+  case "${1:-}" in on|off) ;; *) die "usage: w3bs-de screen on|off" ;; esac
+  r="$(hyprctl dispatch "hl.dsp.dpms({ action = \"$1\" })" 2>&1)"
+  case "$r" in ok*) return 0 ;; esac
+  r="$(hyprctl dispatch dpms "$1" 2>&1)"
+  case "$r" in ok*) return 0 ;; esac
+  die "the screen did not turn $1: $r"
+}
+
+# Put a new version to work in the running desktop, also from ssh: find the session, reload
+# Hyprland, start the bar and the idle timer again. Windows are not touched.
+cmd_reload() {
+  rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  export XDG_RUNTIME_DIR="$rt"
+  if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+    for s in "$rt"/hypr/*/.socket.sock; do
+      [ -S "$s" ] || continue
+      s="${s%/.socket.sock}"
+      kill -0 "$(sed -n 1p "$s/hyprland.lock" 2>/dev/null)" 2>/dev/null || continue
+      export HYPRLAND_INSTANCE_SIGNATURE="${s##*/}"
+      WAYLAND_DISPLAY="$(sed -n 2p "$s/hyprland.lock")"; export WAYLAND_DISPLAY
+    done
+  fi
+  [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || { say "no W3BS DE session is running; the new version starts at the next login"; return 0; }
+  settings_entry
+  if [ -f "$CONF/settings" ]; then sh "$SHARE/bin/w3bs-de-settings" apply; else hyprctl reload >/dev/null 2>&1; fi
+  for p in waybar hypridle; do
+    pkill -u "$(id -u)" -x "$p" 2>/dev/null
+    i=0; while running "$p" && [ $i -lt 40 ]; do sleep 0.05; i=$((i + 1)); done
+  done
+  have waybar && spawn waybar -c "$D/waybar/config.jsonc" -s "$D/waybar/style.css"
+  [ -f "$STATE/agent-mode" ] || { have hypridle && spawn hypridle -c "$(idle_conf)"; }
+  # The agent tray exits when the bar it sits in goes away.
+  if have w3bs-desktop; then
+    pkill -u "$(id -u)" -f "w3bs-de tray" 2>/dev/null
+    pkill -u "$(id -u)" -f "w3bs-desktop tray" 2>/dev/null
+    (setsid "$0" tray </dev/null >"$STATE/tray.log" 2>&1 &)
+  fi
+  say "the running desktop now uses W3BS DE $VERSION"
+}
+
 cmd_logout() {
   r="$(hyprctl dispatch 'hl.dsp.exit()' 2>&1)"
   case "$r" in ok*) exit 0 ;; esac
@@ -221,6 +299,7 @@ cmd_doctor() {
   if [ -n "$v" ]; then
     if hypr_lua; then ok "Hyprland $v (Lua config)"; else ok "Hyprland $v (hyprlang config; 0.55+ recommended)"; fi
   else bad "Hyprland (https://wiki.hypr.land/Getting-Started/Installation/)"; fi
+  ok "locale ${LC_ALL:-${LC_CTYPE:-$LANG}}"
   fix_foot
   for c in waybar fuzzel swaync swaybg hyprlock hypridle foot grim slurp wl-copy; do
     if have "$c"; then ok "$c"; else bad "$c"; fi
@@ -239,7 +318,7 @@ case "${1:-help}" in
   session) cmd_session ;;
   autostart) cmd_autostart ;;
   tray) cmd_tray ;;
-  launcher) exec fuzzel --config="$D/fuzzel/fuzzel.ini" ;;
+  launcher) take_menu; exec fuzzel --config="$D/fuzzel/fuzzel.ini" ;;
   # The terminal (SUPER+RETURN): hqterm's desktop app when hqterm is installed (persistent
   # sessions and tabs, https://hqterm.sh), else foot.
   terminal) if have hqterm && [ -e "$HOME/.local/opt/hqterm-desktop" ]; then exec hqterm desktop; fi
@@ -248,12 +327,15 @@ case "${1:-help}" in
   agent-mode) shift; cmd_agent_mode "$@" ;;
   wallpaper) shift; cmd_wallpaper "$@" ;;
   settings) shift; settings_entry; [ -f "$SHARE/bin/w3bs-de-settings" ] || die "the settings tool is missing; run: w3bs-de update"
+            case "${1:-menu}" in menu|trackpad|pointer|mouse|keyboard|display|sound|wifi|appearance|power|time) take_menu ;; esac
             exec sh "$SHARE/bin/w3bs-de-settings" "$@" ;;
+  screen) shift; cmd_screen "$@" ;;
+  reload) cmd_reload ;;
   screenshot) shift; cmd_screenshot "$@" ;;
   logout) cmd_logout ;;
   doctor) cmd_doctor ;;
   update) shift; curl -fsSL https://w3bs.org/de/install.sh | sh -s -- --no-packages "$@" ;;
   version|--version|-V) say "w3bs-de $VERSION" ;;
-  help|--help|-h) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' ;;
+  help|--help|-h) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command: $1 (w3bs-de help)" ;;
 esac
