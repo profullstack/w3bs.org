@@ -10,7 +10,13 @@ import { W3bsError, manifestJsonSchema } from './core.mjs';
 import { dispatch, operations } from './operations.mjs';
 import { createMcp } from './mcp.mjs';
 import { ask as askAgent, agents as askAgents, publicAgent, limiter } from './ask.mjs';
-import { renderPage, scanBadgeSvg, refreshHouseFooter, FOOTER_SCRIPT_SRC } from './site.mjs';
+import {
+  renderPage,
+  scanBadgeSvg,
+  refreshHouseFooter,
+  houseFooterCss,
+  FOOTER_SCRIPT_SRC,
+} from './site.mjs';
 import { latestOsIso } from './os-releases.mjs';
 import { descriptor } from '@profullstack/footer';
 import { createScanner } from './scan.mjs';
@@ -75,7 +81,7 @@ export function createApp({
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'strict-origin-when-cross-origin',
       'Cache-Control': 'no-store',
-      'Content-Security-Policy': `default-src 'self'; script-src 'self' https://crawlproof.com https://cdn.jsdelivr.net ${FOOTER_SCRIPT_SRC}; style-src 'self'; img-src 'self' data: https://built.indie.pit.world https://pwamart.com https://profullstack.com; connect-src 'self' https://crawlproof.com https://pit.world; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://pit.world`,
+      'Content-Security-Policy': `default-src 'self'; script-src 'self' https://crawlproof.com https://cdn.jsdelivr.net ${FOOTER_SCRIPT_SRC}; style-src 'self'; img-src 'self' data: https:; connect-src 'self' https://crawlproof.com https://pit.world; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://pit.world`,
       'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
     });
     const railwayHealth =
@@ -136,6 +142,7 @@ export function createApp({
   const token = (req) => /^Bearer (.+)$/.exec(req.headers.authorization || '')?.[1];
   const invoke = (req, name, args) =>
     dispatch(store, name, args, { token: token(req), publishToken });
+  app.get('/assets/house-footer.css', (_req, res) => res.type('css').send(houseFooterCss()));
   app.get('/healthz', async (_req, res) =>
     res.json({
       status: 'ok',
