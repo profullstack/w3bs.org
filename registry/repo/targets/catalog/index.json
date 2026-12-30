@@ -179,7 +179,7 @@
       "vendor": "Profullstack",
       "license": "MIT",
       "agentic": false,
-      "latest_version": "0.3.235"
+      "latest_version": "0.3.237"
     },
     {
       "id": "infernetprotocol.com/infernet",
@@ -233,7 +233,7 @@
       "vendor": "Profullstack",
       "license": "MIT",
       "agentic": false,
-      "latest_version": "0.82.1"
+      "latest_version": "0.83.0"
     },
     {
       "id": "threatcrush.com/threatcrush",
@@ -251,7 +251,7 @@
       "vendor": "Profullstack",
       "license": "MIT",
       "agentic": false,
-      "latest_version": "0.26.12"
+      "latest_version": "0.26.14"
     },
     {
       "id": "coinpayportal.com/coinpay",
@@ -343,7 +343,7 @@
       "vendor": "Profullstack",
       "license": "MIT",
       "agentic": false,
-      "latest_version": "3.26.1"
+      "latest_version": "3.26.2"
     },
     {
       "id": "logicsrc.com/opencontext",
@@ -873,7 +873,7 @@
       "vendor": "Anomaly (formerly SST)",
       "license": "MIT",
       "agentic": true,
-      "latest_version": "2.6.7"
+      "latest_version": "2.7.0"
     },
     {
       "id": "block.xyz/goose",
@@ -1093,7 +1093,7 @@
       "vendor": "gptme (Erik Bjareholt)",
       "license": "MIT",
       "agentic": true,
-      "latest_version": "0.41.1"
+      "latest_version": "0.41.2"
     },
     {
       "id": "kilo.ai/kilo",
@@ -1207,7 +1207,7 @@
       "vendor": "Daniel Miessler",
       "license": "MIT",
       "agentic": false,
-      "latest_version": "1.4.687"
+      "latest_version": "1.4.695"
     },
     {
       "id": "w3bs.org/agentic-desktop-layer",
