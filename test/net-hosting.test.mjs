@@ -49,10 +49,11 @@ test('an active W3BS name page serves its shell assets and links navigation to t
     assert.match(page.body, /<h1>mint\.agent<\/h1>/);
     assert.match(page.body, /href="http:\/\/localhost:3000\/net"/);
     assert.doesNotMatch(page.body, /<a\b[^>]*href="\/(?!\/)/);
-    assert.match(page.headers['content-security-policy'], /img-src[^;]*https:\/\/profullstack\.com/);
+    assert.match(page.headers['content-security-policy'], /img-src[^;]* https:;/);
 
     for (const [path, contentType] of [
       ['/assets/style.css', 'text/css'],
+      ['/assets/house-footer.css', 'text/css'],
       ['/assets/app.js', 'javascript'],
       ['/manifest.webmanifest', 'application/manifest+json'],
       ['/sw.js', 'javascript'],

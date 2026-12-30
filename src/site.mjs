@@ -9,7 +9,13 @@ import { TTL } from './accounts.mjs';
 import { buildSuite } from './os-suite.mjs';
 import { latestOsIso } from './os-releases.mjs';
 import { createHash } from 'node:crypto';
-import { footerHtml, footerHtmlSync, subscribeForm } from '@profullstack/footer';
+import {
+  bundledTemplate,
+  footerHtml,
+  footerHtmlSync,
+  latestTemplate,
+  subscribeForm,
+} from '@profullstack/footer';
 import { MOSHPIT_EXAMPLES, WEB_EXAMPLES } from './browse-examples.mjs';
 
 const e = (value) =>
@@ -121,9 +127,15 @@ const SOCIALS = [
 // The fleet-wide Profullstack footer (webring, built.indie badge, copyright)
 // from @profullstack/footer. Pages render synchronously, so this starts as the
 // bundled template and refreshHouseFooter() swaps in @latest from the CDN.
-// css:false because the CSP is style-src 'self'; its rules live in style.css.
+// css:false because the CSP is style-src 'self'; the template's own rules are
+// served at /assets/house-footer.css, so a footer release brings its styles too.
 const HOUSE_FOOTER = { site: 'https://w3bs.org/', name: 'W3BS', since: 2026, css: false };
 let houseFooter = footerHtmlSync(HOUSE_FOOTER);
+// The template hides a page's other footers; W3BS keeps its own above this one.
+const keepSiteFooter = (css) =>
+  css.replace(/html:has\(\[data-pfs-footer\]\) footer[^{}]*\{[^}]*\}/g, '');
+let houseCss = keepSiteFooter(bundledTemplate.css);
+export const houseFooterCss = () => houseCss;
 // The CSP source for the footer's inline newsletter script (wireSubscribe, footer 0.4.0+), as
 // 'sha256-...'. The CSP has no 'unsafe-inline' and the footer is a cached string (no per-request
 // nonce), but the renderer emits the same script bytes every time, so its hash allows exactly it.
@@ -133,6 +145,7 @@ export const FOOTER_SCRIPT_SRC = (() => {
 })();
 export async function refreshHouseFooter() {
   houseFooter = await footerHtml(HOUSE_FOOTER);
+  houseCss = keepSiteFooter((await latestTemplate()).css);
 }
 
 function footer() {
@@ -1102,5 +1115,5 @@ export function pageShell({
   manifest = '/manifest.webmanifest',
 }) {
   const share = `<meta property="og:type" content="website"><meta property="og:site_name" content="W3BS"><meta property="og:title" content="${e(title)} — W3BS"><meta property="og:description" content="${e(description)}">${canonical ? `<meta property="og:url" content="${e(canonical)}">` : ''}<meta name="twitter:card" content="summary"><meta name="twitter:title" content="${e(title)} — W3BS"><meta name="twitter:description" content="${e(description)}">`;
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${e(title)} — W3BS</title><meta name="description" content="${e(description)}">${robots ? `<meta name="robots" content="${e(robots)}">` : ''}${canonical ? `<link rel="canonical" href="${e(canonical)}">` : ''}${share}<meta name="theme-color" content="#f6f4ed"><link rel="icon" type="image/svg+xml" href="/assets/mark.svg"><link rel="manifest" href="${e(manifest)}"><link rel="stylesheet" href="/assets/style.css"><script type="module" src="/assets/app.js"></script><script type="module" data-webmcp src="https://cdn.jsdelivr.net/npm/@profullstack/webmcp@0/src/embed.js" data-mcp="/mcp" data-mcp-exclude="w3bs_publish,w3bs_revoke" data-search="/search?q={query}" data-search-description="Search W3BS Net: packages, prompts, Moshpit names and pages across the network." data-pages='{"packages":"/packages","prompts":"/prompts","browse":"/browse","specs":"/specs","search":"/search","desktop":"/desktop","training":"/training","developers":"/developers"}'></script>${scripts}${track ? tracker(trackerSite()) : ''}</head><body>${header(active)}<main id="main">${content}</main>${footer()}<div id="toast" class="toast" role="status" aria-live="polite" hidden></div></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${e(title)} — W3BS</title><meta name="description" content="${e(description)}">${robots ? `<meta name="robots" content="${e(robots)}">` : ''}${canonical ? `<link rel="canonical" href="${e(canonical)}">` : ''}${share}<meta name="theme-color" content="#f6f4ed"><link rel="icon" type="image/svg+xml" href="/assets/mark.svg"><link rel="manifest" href="${e(manifest)}"><link rel="stylesheet" href="/assets/house-footer.css"><link rel="stylesheet" href="/assets/style.css"><script type="module" src="/assets/app.js"></script><script type="module" data-webmcp src="https://cdn.jsdelivr.net/npm/@profullstack/webmcp@0/src/embed.js" data-mcp="/mcp" data-mcp-exclude="w3bs_publish,w3bs_revoke" data-search="/search?q={query}" data-search-description="Search W3BS Net: packages, prompts, Moshpit names and pages across the network." data-pages='{"packages":"/packages","prompts":"/prompts","browse":"/browse","specs":"/specs","search":"/search","desktop":"/desktop","training":"/training","developers":"/developers"}'></script>${scripts}${track ? tracker(trackerSite()) : ''}</head><body>${header(active)}<main id="main">${content}</main>${footer()}<div id="toast" class="toast" role="status" aria-live="polite" hidden></div></body></html>`;
 }
