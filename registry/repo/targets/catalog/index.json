@@ -1093,7 +1093,7 @@
       "vendor": "gptme (Erik Bjareholt)",
       "license": "MIT",
       "agentic": true,
-      "latest_version": "0.41.2"
+      "latest_version": "0.41.3"
     },
     {
       "id": "kilo.ai/kilo",
@@ -2100,7 +2100,7 @@
       "vendor": "Hanzo AI",
       "license": "Apache-2.0",
       "agentic": true,
-      "latest_version": "8.6.1"
+      "latest_version": "8.6.7"
     },
     {
       "id": "github.com/tuxcleaner",
