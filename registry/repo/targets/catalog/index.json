@@ -944,7 +944,7 @@
       "vendor": "Alibaba Qwen",
       "license": "Apache-2.0",
       "agentic": true,
-      "latest_version": "0.35.1"
+      "latest_version": "0.36.1"
     },
     {
       "id": "kiro.dev/kiro-cli",
@@ -1113,7 +1113,7 @@
       "vendor": "Kilo Code",
       "license": "MIT",
       "agentic": true,
-      "latest_version": "7.11.3"
+      "latest_version": "7.11.5"
     },
     {
       "id": "jetbrains.com/junie",
